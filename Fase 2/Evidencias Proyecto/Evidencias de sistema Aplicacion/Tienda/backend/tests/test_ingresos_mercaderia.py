@@ -16,10 +16,14 @@ class FakeConnection:
             "CAM-001": {
                 "id_variante": 7,
                 "id_producto": 3,
+                "sku": "CAM-001",
+                "codigo_proveedor": "CAM-001",
                 "nombre": "Camiseta básica",
                 "activo": 1,
                 "id_marca": 1,
                 "marca": "Girasol",
+                "talla": "S",
+                "color": "Blanco",
             }
         }
         self.brands = {"girasol": 1}
@@ -105,9 +109,59 @@ class FakeCursor:
             factura_id = str(params[0])
             if factura_id in self.connection.applied:
                 self.row = {"factura_id": factura_id}
-        elif sql.startswith("SELECT vp.id_variante, p.id_producto, p.nombre"):
-            product = self.connection.products.get(str(params[0]))
-            self.row = product
+        elif sql.startswith("SELECT id_variante FROM variante_producto"):
+            self.row = next(
+                (
+                    {"id_variante": row["id_variante"]}
+                    for row in self._variant_rows()
+                    if str(row["sku"]).casefold() == str(params[0]).casefold()
+                ),
+                None,
+            )
+        elif sql.startswith("SELECT id_producto FROM producto WHERE LOWER(TRIM(codigo_base))"):
+            self.row = next(
+                (
+                    {"id_producto": product_id}
+                    for product_id, product in self._all_products().items()
+                    if str(product["codigo_base"]).casefold()
+                    == str(params[0]).casefold()
+                ),
+                None,
+            )
+        elif sql.startswith("SELECT vp.id_variante"):
+            variants = self._variant_rows()
+            if "COALESCE(NULLIF(TRIM(vp.codigo_proveedor)" in sql:
+                code = str(params[0]).casefold()
+                variants = [
+                    row
+                    for row in variants
+                    if str(row.get("codigo_proveedor") or row["sku"]).casefold() == code
+                ]
+                if "LOWER(COALESCE(TRIM(vp.talla)" in sql:
+                    size, color = str(params[1]).casefold(), str(params[2]).casefold()
+                    variants = [
+                        row
+                        for row in variants
+                        if str(row.get("talla") or "").casefold() == size
+                        and str(row.get("color") or "").casefold() == color
+                    ]
+            elif "LOWER(TRIM(p.codigo_base))" in sql:
+                code_base = str(params[0]).casefold()
+                products = self._all_products()
+                variants = [
+                    row
+                    for row in variants
+                    if str(
+                        products.get(int(row["id_producto"]), {}).get("codigo_base", "")
+                    ).casefold()
+                    == code_base
+                ]
+            else:
+                sku = str(params[0]).casefold()
+                variants = [
+                    row for row in variants if str(row["sku"]).casefold() == sku
+                ]
+            self.row = variants[0] if variants else None
         elif sql.startswith("SELECT id_marca FROM marca"):
             brand_id = self.connection.brands.get(str(params[0]).casefold())
             if brand_id is None:
@@ -136,15 +190,20 @@ class FakeCursor:
         elif sql.startswith("INSERT INTO variante_producto"):
             self.lastrowid = self.connection.next_variant_id
             self.connection.next_variant_id += 1
-            self.connection.pending_stock[self.lastrowid] = int(params[4])
+            self.connection.pending_stock[self.lastrowid] = int(params[5])
             self.connection.pending_variants[self.lastrowid] = {
                 "id_producto": int(params[0]),
                 "sku": str(params[1]),
-                "talla": params[2],
-                "color": params[3],
+                "codigo_proveedor": params[2],
+                "talla": params[3],
+                "color": params[4],
             }
         elif sql.startswith("UPDATE variante_producto"):
-            cantidad, id_variante = int(params[0]), int(params[1])
+            cantidad, _codigo_proveedor, id_variante = (
+                int(params[0]),
+                params[1],
+                int(params[2]),
+            )
             self.connection.pending_stock[id_variante] = (
                 self.connection.pending_stock.get(id_variante, 0) + cantidad
             )
@@ -162,6 +221,51 @@ class FakeCursor:
 
     def fetchone(self) -> dict[str, object] | None:
         return self.row
+
+    def _all_products(self) -> dict[int, dict[str, object]]:
+        return {
+            **self.connection.new_products,
+            **self.connection.pending_products,
+            3: {
+                "id_marca": 1,
+                "codigo_base": "CAM-001",
+                "nombre": "Camiseta básica",
+            },
+        }
+
+    def _variant_rows(self) -> list[dict[str, object]]:
+        rows = list(self.connection.products.values())
+        variants = {
+            **self.connection.variants,
+            **self.connection.pending_variants,
+        }
+        products = self._all_products()
+        brand_names = {
+            brand_id: name
+            for name, brand_id in {
+                **self.connection.brands,
+                **{
+                    name.casefold(): brand_id
+                    for name, brand_id in self.connection.pending_brands.items()
+                },
+            }.items()
+        }
+        for id_variante, variant in variants.items():
+            product = products.get(int(variant["id_producto"]), {})
+            row = {
+                "id_variante": id_variante,
+                "sku": variant["sku"],
+                "codigo_proveedor": variant.get("codigo_proveedor"),
+                "talla": variant.get("talla"),
+                "color": variant.get("color"),
+                "id_producto": variant["id_producto"],
+                "nombre": product.get("nombre", ""),
+                "activo": 1,
+                "id_marca": product.get("id_marca", 1),
+                "marca": brand_names.get(int(product.get("id_marca", 1)), "Girasol"),
+            }
+            rows.append(row)
+        return rows
 
     def close(self) -> None:
         pass
@@ -341,7 +445,8 @@ class ApplyApprovedInvoiceTests(unittest.TestCase):
                         "grupo_producto": "camisa-grupo",
                         "nombre": "Camiseta básica",
                         "marca": "Girasol",
-                        "talla": "M",
+                        "talla": "S",
+                        "color": "Blanco",
                         "cantidad": 2,
                         "precio_venta": 1200,
                     },
@@ -366,10 +471,158 @@ class ApplyApprovedInvoiceTests(unittest.TestCase):
             {
                 "id_producto": 3,
                 "sku": "CAM-001-L",
+                "codigo_proveedor": "CAM-001-L",
                 "talla": "L",
                 "color": None,
             },
         )
+
+    def test_invoice_code_base_adds_variant_to_existing_product(self) -> None:
+        connection = FakeConnection()
+        with patch(
+            "backend.repositorios.ingresos_mercaderia.conectar_mariadb",
+            return_value=connection,
+        ):
+            aplicar_factura_aprobada(
+                "k" * 24,
+                [
+                    {
+                        "sku": "",
+                        "codigo_proveedor": "PROV-999",
+                        "codigo_base": "CAM-001",
+                        "grupo_producto": "camisa-grupo",
+                        "nombre": "Camiseta básica",
+                        "marca": "Girasol",
+                        "talla": "M",
+                        "color": "Negro",
+                        "cantidad": 2,
+                        "precio_venta": 1200,
+                    }
+                ],
+                5,
+            )
+
+        self.assertEqual(connection.new_products, {})
+        self.assertEqual(
+            connection.variants[8],
+            {
+                "id_producto": 3,
+                "sku": "CAM-001-NE-M",
+                "codigo_proveedor": "PROV-999",
+                "talla": "M",
+                "color": "Negro",
+            },
+        )
+        self.assertEqual(connection.stock[8], 2)
+
+    def test_same_supplier_code_creates_distinct_variant_skus(self) -> None:
+        connection = FakeConnection()
+        with patch(
+            "backend.repositorios.ingresos_mercaderia.conectar_mariadb",
+            return_value=connection,
+        ):
+            result = aplicar_factura_aprobada(
+                "h" * 24,
+                [
+                    {
+                        "sku": "",
+                        "codigo_proveedor": "4101",
+                        "codigo_base": "CAM-003",
+                        "grupo_producto": "chaqueta-grupo",
+                        "nombre": "Chaqueta denim",
+                        "marca": "Andes",
+                        "talla": "S",
+                        "color": "Blanco",
+                        "cantidad": 2,
+                        "precio_venta": 2000,
+                    },
+                    {
+                        "sku": "",
+                        "codigo_proveedor": "4101",
+                        "codigo_base": "CAM-003",
+                        "grupo_producto": "chaqueta-grupo",
+                        "nombre": "Chaqueta denim",
+                        "marca": "Andes",
+                        "talla": "M",
+                        "color": "Negro",
+                        "cantidad": 3,
+                        "precio_venta": 2000,
+                    },
+                ],
+                5,
+            )
+
+        variants = list(connection.variants.values())
+        self.assertEqual(len(connection.new_products), 1)
+        self.assertEqual(connection.new_products[4]["codigo_base"], "CAM-003")
+        self.assertEqual(len(variants), 2)
+        self.assertEqual({variant["codigo_proveedor"] for variant in variants}, {"4101"})
+        self.assertEqual({variant["id_producto"] for variant in variants}, {4})
+        self.assertEqual(
+            {(variant["talla"], variant["color"]) for variant in variants},
+            {("S", "Blanco"), ("M", "Negro")},
+        )
+        self.assertEqual(
+            {variant["sku"] for variant in variants},
+            {"CAM-003-BL-S", "CAM-003-NE-M"},
+        )
+        self.assertEqual([item["cantidad"] for item in result["items"]], [2, 3])
+
+    def test_receiving_same_supplier_sku_again_updates_matching_size(self) -> None:
+        connection = FakeConnection()
+        with patch(
+            "backend.repositorios.ingresos_mercaderia.conectar_mariadb",
+            return_value=connection,
+        ):
+            aplicar_factura_aprobada(
+                "i" * 24,
+                [
+                    {
+                        "sku": "",
+                        "codigo_proveedor": "4101",
+                        "grupo_producto": "chaqueta-grupo",
+                        "nombre": "Chaqueta denim",
+                        "marca": "Andes",
+                        "talla": "S",
+                        "color": "Blanco",
+                        "cantidad": 2,
+                        "precio_venta": 2000,
+                    },
+                    {
+                        "sku": "",
+                        "codigo_proveedor": "4101",
+                        "grupo_producto": "chaqueta-grupo",
+                        "nombre": "Chaqueta denim",
+                        "marca": "Andes",
+                        "talla": "M",
+                        "color": "Negro",
+                        "cantidad": 3,
+                        "precio_venta": 2000,
+                    },
+                ],
+                5,
+            )
+            result = aplicar_factura_aprobada(
+                "j" * 24,
+                [
+                    {
+                        "sku": "",
+                        "codigo_proveedor": "4101",
+                        "grupo_producto": "chaqueta-recibo",
+                        "nombre": "Chaqueta denim",
+                        "marca": "Andes",
+                        "talla": "M",
+                        "color": "Negro",
+                        "cantidad": 4,
+                        "precio_venta": 2000,
+                    }
+                ],
+                5,
+            )
+
+        self.assertEqual(connection.stock[9], 7)
+        self.assertEqual(len(connection.variants), 2)
+        self.assertEqual(result["items"][0]["codigo_proveedor"], "4101")
 
     def test_inactive_product_cannot_receive_invoice_stock(self) -> None:
         connection = FakeConnection()

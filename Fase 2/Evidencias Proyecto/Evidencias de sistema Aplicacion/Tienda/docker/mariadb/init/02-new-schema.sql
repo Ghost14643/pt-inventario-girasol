@@ -51,6 +51,7 @@ CREATE TABLE variante_producto (
   id_variante   INT          NOT NULL AUTO_INCREMENT,
   id_producto   INT          NOT NULL,
   sku           VARCHAR(50)  NOT NULL,
+  codigo_proveedor VARCHAR(50) NULL,
   talla         VARCHAR(10)  NULL,
   color         VARCHAR(30)  NULL,
   stock_actual  INT          NOT NULL DEFAULT 0,

@@ -213,6 +213,7 @@ class BrandCreateRequest(BaseModel):
 class InvoiceLineItem(BaseModel):
     sku: str = Field(default="", max_length=50)
     codigo_proveedor: str = Field(default="", max_length=50)
+    codigo_base: str = Field(default="", max_length=50)
     nombre: str = Field(default="", max_length=100)
     marca: str = Field(default="", max_length=50)
     grupo_producto: str = Field(default="", max_length=50)

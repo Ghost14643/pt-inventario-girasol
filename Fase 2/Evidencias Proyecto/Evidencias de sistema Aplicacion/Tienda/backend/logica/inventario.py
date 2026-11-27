@@ -48,19 +48,26 @@ def consultar_inventario_ropa(
                 p.precio_venta AS precio,
                 vp.stock_actual AS stock,
                 TRIM(vp.sku) AS barcode,
+                TRIM(vp.codigo_proveedor) AS codigo_proveedor,
                 TRIM(vp.talla) AS talla,
                 TRIM(vp.color) AS color,
                 p.activo
             FROM variante_producto vp
             JOIN producto p ON p.id_producto = vp.id_producto
             LEFT JOIN marca m ON m.id_marca = p.id_marca
-            WHERE (%s = '' OR LOWER(TRIM(p.nombre)) LIKE LOWER(%s) OR LOWER(TRIM(vp.sku)) LIKE LOWER(%s))
+            WHERE (
+                %s = ''
+                OR LOWER(TRIM(p.nombre)) LIKE LOWER(%s)
+                OR LOWER(TRIM(vp.sku)) LIKE LOWER(%s)
+                OR LOWER(TRIM(vp.codigo_proveedor)) LIKE LOWER(%s)
+            )
               AND (%s = '' OR LOWER(TRIM(m.nombre)) LIKE LOWER(%s))
               AND (%s = 1 OR p.activo = 1)
             ORDER BY p.nombre, vp.id_variante
             """,
             (
                 search_term,
+                search_like,
                 search_like,
                 search_like,
                 marca_term,
@@ -80,6 +87,7 @@ def consultar_inventario_ropa(
                 "Precio": float(row["precio"] or 0),
                 "Total Stock": int(row["stock"] or 0),
                 "barcode": row["barcode"] or "",
+                "codigo_proveedor": row["codigo_proveedor"] or "",
                 "codigo_base": row["codigo_base"] or "",
                 "talla": row["talla"] or "",
                 "color": row["color"] or "",

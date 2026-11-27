@@ -341,6 +341,11 @@ export function InventarioPage({ session, ...props }) {
                                 </td>
                                 <td className="mono">
                                   {variant.barcode || "—"}
+                                  {variant.codigo_proveedor && variant.codigo_proveedor !== variant.barcode && (
+                                    <small className="invoice-provider-code">
+                                      Prov.: {variant.codigo_proveedor}
+                                    </small>
+                                  )}
                                 </td>
                                 <td>{product.Marca || "Sin marca"}</td>
                                 <td>{money(product.Precio)}</td>

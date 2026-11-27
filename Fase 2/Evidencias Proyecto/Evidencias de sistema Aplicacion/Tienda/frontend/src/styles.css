@@ -2888,7 +2888,7 @@ select {
 }
 
 .invoice-table {
-  min-width: 1180px;
+  min-width: 1480px;
 }
 
 .invoice-table td {
@@ -2896,11 +2896,11 @@ select {
 }
 
 .invoice-table td:first-child {
-  min-width: 145px;
+  min-width: 150px;
 }
 
 .invoice-table td:nth-child(2) {
-  min-width: 160px;
+  min-width: 140px;
 }
 
 .invoice-table td input {
@@ -2910,21 +2910,33 @@ select {
   background: #fff;
 }
 
+.invoice-table td:first-child input + input {
+  margin-top: 6px;
+}
+
 .invoice-table td:nth-child(3) {
-  min-width: 130px;
+  min-width: 165px;
 }
 
 .invoice-table td:nth-child(4) {
-  min-width: 80px;
+  min-width: 160px;
 }
 
 .invoice-table td:nth-child(5) {
+  min-width: 130px;
+}
+
+.invoice-table td:nth-child(6) {
+  min-width: 80px;
+}
+
+.invoice-table td:nth-child(7) {
   min-width: 100px;
 }
 
-.invoice-table td:nth-child(6),
-.invoice-table td:nth-child(7),
-.invoice-table td:nth-child(8) {
+.invoice-table td:nth-child(8),
+.invoice-table td:nth-child(9),
+.invoice-table td:nth-child(10) {
   width: 95px;
 }
 
