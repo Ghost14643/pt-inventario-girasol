@@ -18,12 +18,16 @@ class FakeConnection:
                 "id_producto": 3,
                 "nombre": "Camiseta básica",
                 "activo": 1,
+                "id_marca": 1,
+                "marca": "Girasol",
             }
         }
         self.brands = {"girasol": 1}
         self.new_products: dict[int, dict[str, object]] = {}
         self.pending_brands: dict[str, int] = {}
         self.pending_products: dict[int, dict[str, object]] = {}
+        self.pending_variants: dict[int, dict[str, object]] = {}
+        self.variants: dict[int, dict[str, object]] = {}
         self.next_brand_id = 2
         self.next_product_id = 4
         self.next_variant_id = 8
@@ -48,6 +52,7 @@ class FakeConnection:
             {name.casefold(): brand_id for name, brand_id in self.pending_brands.items()}
         )
         self.new_products.update(self.pending_products)
+        self.variants.update(self.pending_variants)
         for id_variante, cantidad in self.pending_stock.items():
             self.stock[id_variante] = self.stock.get(id_variante, 0) + cantidad
         for id_producto, (precio_venta, precio_costo) in self.pending_prices.items():
@@ -78,6 +83,7 @@ class FakeConnection:
         self.pending_movements.clear()
         self.pending_brands.clear()
         self.pending_products.clear()
+        self.pending_variants.clear()
 
 
 class FakeCursor:
@@ -104,6 +110,15 @@ class FakeCursor:
             self.row = product
         elif sql.startswith("SELECT id_marca FROM marca"):
             brand_id = self.connection.brands.get(str(params[0]).casefold())
+            if brand_id is None:
+                brand_id = next(
+                    (
+                        value
+                        for name, value in self.connection.pending_brands.items()
+                        if name.casefold() == str(params[0]).casefold()
+                    ),
+                    None,
+                )
             if brand_id is not None:
                 self.row = {"id_marca": brand_id}
         elif sql.startswith("INSERT INTO marca"):
@@ -121,7 +136,13 @@ class FakeCursor:
         elif sql.startswith("INSERT INTO variante_producto"):
             self.lastrowid = self.connection.next_variant_id
             self.connection.next_variant_id += 1
-            self.connection.pending_stock[self.lastrowid] = int(params[2])
+            self.connection.pending_stock[self.lastrowid] = int(params[4])
+            self.connection.pending_variants[self.lastrowid] = {
+                "id_producto": int(params[0]),
+                "sku": str(params[1]),
+                "talla": params[2],
+                "color": params[3],
+            }
         elif sql.startswith("UPDATE variante_producto"):
             cantidad, id_variante = int(params[0]), int(params[1])
             self.connection.pending_stock[id_variante] = (
@@ -248,6 +269,107 @@ class ApplyApprovedInvoiceTests(unittest.TestCase):
             ],
         )
         self.assertEqual(len(result["items"]), 2)
+
+    def test_invoice_can_add_sizes_as_variants_of_one_product(self) -> None:
+        connection = FakeConnection()
+        with patch(
+            "backend.repositorios.ingresos_mercaderia.conectar_mariadb",
+            return_value=connection,
+        ):
+            aplicar_factura_aprobada(
+                "f" * 24,
+                [
+                    {
+                        "sku": "BLUSA-S",
+                        "grupo_producto": "blusa-grupo",
+                        "nombre": "Blusa de lino",
+                        "marca": "Nueva",
+                        "talla": "S",
+                        "cantidad": 2,
+                        "precio_venta": 2000,
+                    },
+                    {
+                        "sku": "BLUSA-M",
+                        "grupo_producto": "blusa-grupo",
+                        "nombre": "Blusa de lino",
+                        "marca": "Nueva",
+                        "talla": "M",
+                        "cantidad": 4,
+                        "precio_venta": 2000,
+                    },
+                    {
+                        "sku": "BLUSA-L",
+                        "grupo_producto": "blusa-grupo",
+                        "nombre": "Blusa de lino",
+                        "marca": "Nueva",
+                        "talla": "L",
+                        "cantidad": 1,
+                        "precio_venta": 2000,
+                    },
+                ],
+                5,
+            )
+
+        self.assertEqual(len(connection.new_products), 1)
+        self.assertEqual(
+            {
+                variant["sku"]: (variant["id_producto"], variant["talla"])
+                for variant in connection.variants.values()
+            },
+            {
+                "BLUSA-S": (4, "S"),
+                "BLUSA-M": (4, "M"),
+                "BLUSA-L": (4, "L"),
+            },
+        )
+        self.assertEqual(
+            [connection.stock[variant_id] for variant_id in (8, 9, 10)],
+            [2, 4, 1],
+        )
+
+    def test_invoice_can_add_a_new_size_to_an_existing_product(self) -> None:
+        connection = FakeConnection()
+        with patch(
+            "backend.repositorios.ingresos_mercaderia.conectar_mariadb",
+            return_value=connection,
+        ):
+            aplicar_factura_aprobada(
+                "g" * 24,
+                [
+                    {
+                        "sku": "CAM-001",
+                        "grupo_producto": "camisa-grupo",
+                        "nombre": "Camiseta básica",
+                        "marca": "Girasol",
+                        "talla": "M",
+                        "cantidad": 2,
+                        "precio_venta": 1200,
+                    },
+                    {
+                        "sku": "CAM-001-L",
+                        "grupo_producto": "camisa-grupo",
+                        "nombre": "Camiseta básica",
+                        "marca": "Girasol",
+                        "talla": "L",
+                        "cantidad": 3,
+                        "precio_venta": 1200,
+                    },
+                ],
+                5,
+            )
+
+        self.assertEqual(connection.stock[7], 12)
+        self.assertEqual(connection.stock[8], 3)
+        self.assertEqual(connection.new_products, {})
+        self.assertEqual(
+            connection.variants[8],
+            {
+                "id_producto": 3,
+                "sku": "CAM-001-L",
+                "talla": "L",
+                "color": None,
+            },
+        )
 
     def test_inactive_product_cannot_receive_invoice_stock(self) -> None:
         connection = FakeConnection()

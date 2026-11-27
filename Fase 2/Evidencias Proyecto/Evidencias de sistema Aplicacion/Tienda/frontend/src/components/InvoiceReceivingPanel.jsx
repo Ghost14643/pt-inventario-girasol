@@ -23,13 +23,20 @@ const extractionLabels = {
   REVISION_MANUAL: 'Revisión manual',
 };
 
+const createProductGroupId = () =>
+  globalThis.crypto?.randomUUID?.() ||
+  `producto-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
 function errorMessage(error, fallback) {
   return error?.response?.data?.detail || fallback;
 }
 
 function toEditableItems(items = []) {
-  return items.map((item) => ({
+  return items.map((item, index) => ({
     ...item,
+    grupo_producto: item.grupo_producto || `producto-${index}`,
+    talla: item.talla || '',
+    color: item.color || '',
     cantidad: String(item.cantidad),
     marca: item.marca || '',
     precio_costo: item.precio_costo == null ? '' : String(item.precio_costo),
@@ -49,6 +56,7 @@ export function InvoiceReceivingPanel() {
   const [error, setError] = React.useState('');
   const [message, setMessage] = React.useState('');
   const [preview, setPreview] = React.useState(null);
+  const [invoiceToDelete, setInvoiceToDelete] = React.useState(null);
   const [margin, setMargin] = React.useState('');
   const fileInput = React.useRef(null);
   const selectedInvoice = invoices.find((invoice) => invoice.id === selectedId);
@@ -142,9 +150,36 @@ export function InvoiceReceivingPanel() {
         sku: value,
         nombre: product.Prenda || item.nombre,
         marca: product.Marca || item.marca,
+        talla: product.talla || item.talla,
+        color: product.color || item.color,
         precio_venta: String(Number(product.Precio || 0)),
       };
     }));
+  }
+
+  function isExistingSku(value) {
+    const sku = value.trim().toLowerCase();
+    return catalogue.some((product) =>
+      String(product.barcode || product.sku || '').trim().toLowerCase() === sku,
+    );
+  }
+
+  function addVariant(index) {
+    setItems((current) => {
+      const source = current[index];
+      if (!source) return current;
+      return [
+        ...current,
+        {
+          ...source,
+          sku: '',
+          codigo_proveedor: '',
+          talla: '',
+          color: '',
+          cantidad: '1',
+        },
+      ];
+    });
   }
 
   function validatedItems() {
@@ -157,6 +192,9 @@ export function InvoiceReceivingPanel() {
       codigo_proveedor: item.codigo_proveedor.trim(),
       nombre: item.nombre.trim(),
       marca: item.marca.trim(),
+      grupo_producto: item.grupo_producto,
+      talla: item.talla.trim(),
+      color: item.color.trim(),
       cantidad: Number(item.cantidad),
       precio_costo: item.precio_costo === '' ? null : Number(item.precio_costo),
       precio_venta: item.precio_venta === '' ? null : Number(item.precio_venta),
@@ -165,9 +203,7 @@ export function InvoiceReceivingPanel() {
       !item.sku
       || !Number.isInteger(item.cantidad)
       || item.cantidad < 1
-      || (!catalogue.some((product) =>
-        String(product.barcode || product.sku || '').trim().toLowerCase() === item.sku.toLowerCase(),
-      ) && (!item.nombre || !item.marca))
+      || (!isExistingSku(item.sku) && (!item.nombre || !item.marca))
       || item.precio_venta == null
       || !Number.isFinite(item.precio_venta)
       || item.precio_venta < 0
@@ -271,6 +307,26 @@ export function InvoiceReceivingPanel() {
     }
   }
 
+  async function deleteInvoice() {
+    if (!invoiceToDelete || busy) return;
+    const invoice = invoiceToDelete;
+    setBusy('delete');
+    setError('');
+    setMessage('');
+    try {
+      await invoiceService.remove(invoice.id);
+      setInvoices((current) => current.filter((item) => item.id !== invoice.id));
+      setSelectedId((current) => current === invoice.id ? '' : current);
+      setInvoiceToDelete(null);
+      setPreview(null);
+      setMessage('Factura pendiente eliminada.');
+    } catch (cause) {
+      setError(errorMessage(cause, 'No se pudo eliminar la factura.'));
+    } finally {
+      setBusy('');
+    }
+  }
+
   return (
     <section className="invoice-workspace">
       <section className="data-panel invoice-upload">
@@ -326,26 +382,43 @@ export function InvoiceReceivingPanel() {
             {loading ? (
               <div className="table-message">Cargando facturas…</div>
             ) : invoices.length ? invoices.map((invoice) => (
-              <button
-                className={`invoice-pending__item ${selectedId === invoice.id ? 'is-selected' : ''}`}
-                type="button"
-                key={invoice.id}
-                onClick={() => {
-                  setSelectedId(invoice.id);
-                  setPreview(null);
-                  setError('');
-                  setMessage('');
-                }}
-              >
-                <FileText size={19} />
-                <span>
-                  <strong>{invoice.nombre_archivo}</strong>
-                  <small>{new Date(invoice.fecha_creacion).toLocaleString('es-CL')}</small>
-                </span>
-                <em className={invoice.estado === processingStatus ? 'is-processing' : ''}>
-                  {invoice.estado === processingStatus ? 'En proceso' : 'Pendiente'}
-                </em>
-              </button>
+              <div className="invoice-pending__card" key={invoice.id}>
+                <button
+                  className={`invoice-pending__item ${selectedId === invoice.id ? 'is-selected' : ''}`}
+                  type="button"
+                  disabled={Boolean(busy)}
+                  onClick={() => {
+                    setSelectedId(invoice.id);
+                    setPreview(null);
+                    setError('');
+                    setMessage('');
+                  }}
+                >
+                  <FileText size={19} />
+                  <span>
+                    <strong>{invoice.nombre_archivo}</strong>
+                    <small>{new Date(invoice.fecha_creacion).toLocaleString('es-CL')}</small>
+                  </span>
+                  <em className={invoice.estado === processingStatus ? 'is-processing' : ''}>
+                    {invoice.estado === processingStatus ? 'En proceso' : 'Pendiente'}
+                  </em>
+                </button>
+                {invoice.estado === pendingStatus && (
+                  <button
+                    className="invoice-pending__delete"
+                    type="button"
+                    aria-label={`Eliminar factura ${invoice.nombre_archivo}`}
+                    title="Eliminar factura pendiente"
+                    disabled={Boolean(busy)}
+                    onClick={() => {
+                      setError('');
+                      setInvoiceToDelete(invoice);
+                    }}
+                  >
+                    <Trash2 size={17} />
+                  </button>
+                )}
+              </div>
             )) : (
               <div className="empty-state compact">
                 <FileText />
@@ -392,6 +465,9 @@ export function InvoiceReceivingPanel() {
                         codigo_proveedor: '',
                         nombre: '',
                         marca: '',
+                        grupo_producto: createProductGroupId(),
+                        talla: '',
+                        color: '',
                         cantidad: '1',
                         precio_costo: '',
                         precio_venta: '',
@@ -415,41 +491,61 @@ export function InvoiceReceivingPanel() {
                   <option key={brand.id} value={brand.nombre} />
                 ))}
               </datalist>
+              <datalist id="girasol-inventory-sizes">
+                <option value="S" />
+                <option value="M" />
+                <option value="L" />
+                <option value="XL" />
+              </datalist>
               <div className="table-wrap">
                 <table className="data-table invoice-table">
                   <thead>
-                    <tr><th>SKU Girasol / proveedor</th><th>Producto</th><th>Marca</th><th>Cant.</th><th>Costo compra</th><th>Precio venta</th><th></th></tr>
+                    <tr><th>SKU / código proveedor</th><th>Producto</th><th>Marca</th><th>Talla</th><th>Color</th><th>Cant.</th><th>Costo compra</th><th>Precio venta</th><th></th></tr>
                   </thead>
                   <tbody>
                     {items.length ? items.map((item, index) => (
                       <tr key={`${selectedInvoice.id}-${index}`}>
                         <td>
-                          <input aria-label="SKU de Girasol" list="girasol-inventory-skus" value={item.sku} disabled={!canEdit || Boolean(busy)} onChange={(event) => selectInventorySku(index, event.target.value)} />
+                          <input aria-label="SKU proveedor" list="girasol-inventory-skus" value={item.sku} disabled={!canEdit || Boolean(busy)} onChange={(event) => selectInventorySku(index, event.target.value)} />
                           {item.codigo_proveedor && <small className="invoice-provider-code">Prov.: {item.codigo_proveedor}</small>}
                         </td>
                         <td><input aria-label="Producto" value={item.nombre} disabled={!canEdit || Boolean(busy)} onChange={(event) => changeItem(index, 'nombre', event.target.value)} /></td>
                         <td>
                           <input aria-label="Marca" list="girasol-inventory-brands" value={item.marca} placeholder="Existente o nueva" disabled={!canEdit || Boolean(busy)} onChange={(event) => changeItem(index, 'marca', event.target.value)} />
                         </td>
+                        <td><input aria-label="Talla" list="girasol-inventory-sizes" value={item.talla} placeholder="S, M, L…" disabled={!canEdit || Boolean(busy) || isExistingSku(item.sku)} onChange={(event) => changeItem(index, 'talla', event.target.value)} /></td>
+                        <td><input aria-label="Color" value={item.color} placeholder="Opcional" disabled={!canEdit || Boolean(busy) || isExistingSku(item.sku)} onChange={(event) => changeItem(index, 'color', event.target.value)} /></td>
                         <td><input aria-label="Cantidad" type="number" min="1" step="1" value={item.cantidad} disabled={!canEdit || Boolean(busy)} onChange={(event) => changeItem(index, 'cantidad', event.target.value)} /></td>
                         <td><input aria-label="Costo de compra" type="number" min="0" step="1" value={item.precio_costo} disabled={!canEdit || Boolean(busy)} onChange={(event) => changeItem(index, 'precio_costo', event.target.value)} /></td>
                         <td><input aria-label="Precio de venta" type="number" min="0" step="1" value={item.precio_venta} disabled={!canEdit || Boolean(busy)} onChange={(event) => changeItem(index, 'precio_venta', event.target.value)} /></td>
                         <td>
                           {canEdit && (
-                            <button
-                              className="icon-button danger"
-                              type="button"
-                              aria-label="Eliminar producto"
-                              disabled={Boolean(busy)}
-                              onClick={() => setItems((current) => current.filter((_, itemIndex) => itemIndex !== index))}
-                            >
-                              <Trash2 size={17} />
-                            </button>
+                            <div className="invoice-line-actions">
+                              <button
+                                className="icon-button"
+                                type="button"
+                                aria-label={`Agregar variante para ${item.nombre || 'este producto'}`}
+                                title="Agregar variante/talla"
+                                disabled={Boolean(busy)}
+                                onClick={() => addVariant(index)}
+                              >
+                                <Plus size={16} />
+                              </button>
+                              <button
+                                className="icon-button danger"
+                                type="button"
+                                aria-label="Eliminar producto o variante"
+                                disabled={Boolean(busy)}
+                                onClick={() => setItems((current) => current.filter((_, itemIndex) => itemIndex !== index))}
+                              >
+                                <Trash2 size={17} />
+                              </button>
+                            </div>
                           )}
                         </td>
                       </tr>
                     )) : (
-                      <tr><td colSpan="7" className="table-message">No se detectaron productos automáticamente. Usa “Agregar producto” o revisa la factura.</td></tr>
+                      <tr><td colSpan="9" className="table-message">No se detectaron productos automáticamente. Usa “Agregar producto” o revisa la factura.</td></tr>
                     )}
                   </tbody>
                 </table>
@@ -500,6 +596,51 @@ export function InvoiceReceivingPanel() {
         <p className={`feedback invoice-feedback ${error ? 'is-error' : 'is-success'}`} role="status">
           {error || message}
         </p>
+      )}
+
+      {invoiceToDelete && (
+        <div className="modal-backdrop">
+          <section
+            className="confirm-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="invoice-delete-title"
+          >
+            <button
+              className="dialog-close"
+              type="button"
+              disabled={busy === 'delete'}
+              onClick={() => setInvoiceToDelete(null)}
+              aria-label="Cerrar"
+            >
+              <X />
+            </button>
+            <span className="confirm-dialog__icon danger"><Trash2 /></span>
+            <h2 id="invoice-delete-title">¿Eliminar esta factura?</h2>
+            <p>
+              <strong>{invoiceToDelete.nombre_archivo}</strong> y su archivo se
+              eliminarán. Solo se pueden borrar facturas pendientes.
+            </p>
+            <div className="modal-actions">
+              <button
+                className="secondary-button"
+                type="button"
+                disabled={busy === 'delete'}
+                onClick={() => setInvoiceToDelete(null)}
+              >
+                Cancelar
+              </button>
+              <button
+                className="danger-button"
+                type="button"
+                disabled={busy === 'delete'}
+                onClick={deleteInvoice}
+              >
+                {busy === 'delete' ? 'Eliminando…' : 'Eliminar factura'}
+              </button>
+            </div>
+          </section>
+        </div>
       )}
 
       {preview && (

@@ -222,6 +222,38 @@ def cambiar_estado_producto(id_producto: int, activo: bool) -> dict[str, Any]:
         conn.close()
 
 
+def actualizar_nombre_producto(id_producto: int, nombre: str) -> dict[str, Any]:
+    nombre = str(nombre or "").strip()
+    if id_producto < 1:
+        raise ValueError("El producto no es válido")
+    if not nombre or len(nombre) > 100:
+        raise ValueError("El nombre es obligatorio y admite hasta 100 caracteres")
+
+    conn = _connection()
+    cursor = conn.cursor(dictionary=True)
+    try:
+        cursor.execute(
+            "SELECT id_producto FROM producto WHERE id_producto = %s FOR UPDATE",
+            (id_producto,),
+        )
+        producto = cursor.fetchone()
+        if producto is None:
+            raise LookupError("Producto no encontrado")
+
+        cursor.execute(
+            "UPDATE producto SET nombre = %s WHERE id_producto = %s",
+            (nombre, id_producto),
+        )
+        conn.commit()
+        return {"id_producto": id_producto, "nombre": nombre}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cursor.close()
+        conn.close()
+
+
 def registrar_ingreso_mixto(
     items: list[dict[str, Any]],
     id_usuario: int,

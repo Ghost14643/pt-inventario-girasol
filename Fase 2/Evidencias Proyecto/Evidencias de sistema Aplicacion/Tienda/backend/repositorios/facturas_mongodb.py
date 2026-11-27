@@ -8,6 +8,7 @@ from typing import Any
 
 from bson import ObjectId
 from gridfs import GridFSBucket
+from gridfs.errors import NoFile
 from pymongo import MongoClient, ReturnDocument
 from pymongo.collection import Collection
 from pymongo.errors import PyMongoError
@@ -15,6 +16,7 @@ from pymongo.errors import PyMongoError
 ESTADO_PENDIENTE = "PENDIENTE_APROBACION"
 ESTADO_PROCESANDO = "EN_PROCESO_APROBACION"
 ESTADO_APROBADA = "APROBADA"
+ESTADO_ELIMINANDO = "ELIMINANDO"
 
 _logger = logging.getLogger(__name__)
 _client: MongoClient[dict[str, Any]] | None = None
@@ -123,6 +125,48 @@ def obtener_factura(factura_id: str) -> dict[str, Any] | None:
     facturas, _ = _recursos()
     documento = facturas.find_one({"_id": object_id})
     return _publicar(documento) if documento else None
+
+
+def eliminar_factura_pendiente(factura_id: str) -> bool:
+    object_id = _object_id(factura_id)
+    if object_id is None:
+        return False
+
+    facturas, archivos = _recursos()
+    documento = facturas.find_one_and_update(
+        {"_id": object_id, "estado": ESTADO_PENDIENTE},
+        {"$set": {"estado": ESTADO_ELIMINANDO}},
+        return_document=ReturnDocument.AFTER,
+    )
+    es_reintento = documento is None
+    if es_reintento:
+        documento = facturas.find_one(
+            {"_id": object_id, "estado": ESTADO_ELIMINANDO}
+        )
+    if documento is None:
+        return False
+
+    try:
+        archivos.delete(documento["archivo_id"])
+    except NoFile:
+        pass
+    except PyMongoError:
+        if not es_reintento:
+            try:
+                facturas.update_one(
+                    {"_id": object_id, "estado": ESTADO_ELIMINANDO},
+                    {"$set": {"estado": ESTADO_PENDIENTE}},
+                )
+            except PyMongoError:
+                _logger.exception("No se pudo restaurar la factura pendiente")
+        raise
+
+    resultado = facturas.delete_one(
+        {"_id": object_id, "estado": ESTADO_ELIMINANDO}
+    )
+    if resultado.deleted_count != 1:
+        raise RuntimeError("No se pudo eliminar el registro de la factura")
+    return True
 
 
 def obtener_archivo(factura_id: str) -> tuple[bytes, str, str] | None:

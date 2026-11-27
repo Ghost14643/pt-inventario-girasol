@@ -15,7 +15,9 @@ def aplicar_factura_aprobada(
 ) -> dict[str, Any]:
     cantidades: dict[str, int] = {}
     precios: dict[str, tuple[Decimal, Decimal | None]] = {}
-    datos_producto: dict[str, tuple[str, str]] = {}
+    datos_producto: dict[str, dict[str, str | None]] = {}
+    grupos_producto: dict[str, dict[str, str]] = {}
+    orden_skus: list[str] = []
     for item in items:
         sku = str(item.get("sku", "")).strip()
         cantidad = int(item.get("cantidad", 0))
@@ -44,17 +46,53 @@ def aplicar_factura_aprobada(
             )
         nombre = str(item.get("nombre", "")).strip()
         marca = str(item.get("marca", "")).strip()
+        grupo = str(item.get("grupo_producto") or sku).strip() or sku
+        talla = str(item.get("talla") or "").strip() or None
+        color = str(item.get("color") or "").strip() or None
+        if talla and len(talla) > 10:
+            raise ValueError(f"La talla de {sku} admite hasta 10 caracteres")
+        if color and len(color) > 30:
+            raise ValueError(f"El color de {sku} admite hasta 30 caracteres")
         if sku in datos_producto:
-            previous_name, previous_brand = datos_producto[sku]
-            if (nombre and previous_name and nombre.casefold() != previous_name.casefold()) or (
-                marca and previous_brand and marca.casefold() != previous_brand.casefold()
+            previous = datos_producto[sku]
+            if (
+                grupo != previous["grupo_producto"]
+                or (nombre and previous["nombre"] and nombre.casefold() != previous["nombre"].casefold())
+                or (marca and previous["marca"] and marca.casefold() != previous["marca"].casefold())
+                or (talla and previous["talla"] and talla.casefold() != previous["talla"].casefold())
+                or (color and previous["color"] and color.casefold() != previous["color"].casefold())
             ):
                 raise ValueError(
-                    f"Las líneas de {sku} tienen nombres o marcas distintos"
+                    f"Las líneas de {sku} tienen datos de producto o variante distintos"
                 )
-            nombre = nombre or previous_name
-            marca = marca or previous_brand
-        datos_producto[sku] = (nombre, marca)
+            nombre = nombre or previous["nombre"] or ""
+            marca = marca or previous["marca"] or ""
+            talla = talla or previous["talla"]
+            color = color or previous["color"]
+        else:
+            orden_skus.append(sku)
+        datos_producto[sku] = {
+            "nombre": nombre,
+            "marca": marca,
+            "grupo_producto": grupo,
+            "talla": talla,
+            "color": color,
+        }
+        grupo_actual = grupos_producto.get(grupo)
+        if grupo_actual is not None:
+            if (
+                (nombre and grupo_actual["nombre"] and grupo_actual["nombre"].casefold() != nombre.casefold())
+                or (marca and grupo_actual["marca"] and grupo_actual["marca"].casefold() != marca.casefold())
+            ):
+                raise ValueError("Las variantes de un producto deben compartir nombre y marca")
+            nombre = nombre or grupo_actual["nombre"]
+            marca = marca or grupo_actual["marca"]
+            datos_producto[sku]["nombre"] = nombre
+            datos_producto[sku]["marca"] = marca
+        grupos_producto[grupo] = {
+            "nombre": nombre,
+            "marca": marca,
+        }
         cantidades[sku] = cantidades.get(sku, 0) + cantidad
         precios[sku] = (precio_venta, precio_costo)
     if not cantidades:
@@ -98,12 +136,19 @@ def aplicar_factura_aprobada(
 
         movimientos: list[dict[str, Any]] = []
         productos: list[dict[str, Any]] = []
-        for sku, cantidad in sorted(cantidades.items()):
+        productos_por_grupo: dict[str, int] = {}
+        marcas_por_grupo: dict[str, int] = {}
+        for sku in orden_skus:
+            cantidad = cantidades[sku]
+            datos = datos_producto[sku]
+            grupo = datos["grupo_producto"]
             cursor.execute(
                 """
-                SELECT vp.id_variante, p.id_producto, p.nombre, p.activo
+                SELECT vp.id_variante, p.id_producto, p.nombre, p.activo,
+                       p.id_marca, TRIM(m.nombre) AS marca
                 FROM variante_producto AS vp
                 INNER JOIN producto AS p ON p.id_producto = vp.id_producto
+                LEFT JOIN marca AS m ON m.id_marca = p.id_marca
                 WHERE LOWER(TRIM(vp.sku)) = LOWER(%s)
                 FOR UPDATE
                 """,
@@ -114,7 +159,8 @@ def aplicar_factura_aprobada(
                 raise LookupError(f"El producto con el código {sku} está inactivo")
 
             if producto is None:
-                nombre, marca = datos_producto[sku]
+                nombre = str(datos["nombre"] or "")
+                marca = str(datos["marca"] or "")
                 if not nombre or len(nombre) > 100:
                     raise ValueError(
                         f"El producto nuevo {sku} necesita un nombre de hasta 100 caracteres"
@@ -135,41 +181,51 @@ def aplicar_factura_aprobada(
                     (marca,),
                 )
                 marca_row = cursor.fetchone()
-                if marca_row is None:
-                    cursor.execute(
-                        "INSERT INTO marca (nombre) VALUES (%s)",
-                        (marca,),
-                    )
-                    id_marca = int(cursor.lastrowid)
-                else:
-                    id_marca = int(marca_row["id_marca"])
+                id_producto = productos_por_grupo.get(grupo)
+                if id_producto is None:
+                    if marca_row is None:
+                        cursor.execute(
+                            "INSERT INTO marca (nombre) VALUES (%s)",
+                            (marca,),
+                        )
+                        id_marca = int(cursor.lastrowid)
+                    else:
+                        id_marca = int(marca_row["id_marca"])
 
-                cursor.execute(
-                    """
-                    INSERT INTO producto (
-                        id_marca, codigo_base, nombre, descripcion,
-                        precio_venta, costo_adquisicion
+                    cursor.execute(
+                        """
+                        INSERT INTO producto (
+                            id_marca, codigo_base, nombre, descripcion,
+                            precio_venta, costo_adquisicion
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s)
+                        """,
+                        (
+                            id_marca,
+                            sku,
+                            nombre,
+                            "Ingreso desde factura",
+                            precios[sku][0],
+                            precios[sku][1],
+                        ),
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s)
-                    """,
-                    (
-                        id_marca,
-                        sku,
-                        nombre,
-                        "Ingreso desde factura",
-                        precios[sku][0],
-                        precios[sku][1],
-                    ),
-                )
-                id_producto = int(cursor.lastrowid)
+                    id_producto = int(cursor.lastrowid)
+                    productos_por_grupo[grupo] = id_producto
+                    marcas_por_grupo[grupo] = id_marca
+                else:
+                    if marca_row is None or int(marca_row["id_marca"]) != marcas_por_grupo[grupo]:
+                        raise ValueError(
+                            f"La variante {sku} no corresponde a la marca del producto"
+                        )
+                    nombre = grupos_producto[grupo]["nombre"]
                 cursor.execute(
                     """
                     INSERT INTO variante_producto (
                         id_producto, sku, talla, color, stock_actual
                     )
-                    VALUES (%s, %s, NULL, NULL, %s)
+                    VALUES (%s, %s, %s, %s, %s)
                     """,
-                    (id_producto, sku, cantidad),
+                    (id_producto, sku, datos["talla"], datos["color"], cantidad),
                 )
                 id_variante = int(cursor.lastrowid)
                 nombre_producto = nombre
@@ -177,6 +233,14 @@ def aplicar_factura_aprobada(
                 id_variante = int(producto["id_variante"])
                 id_producto = int(producto["id_producto"])
                 nombre_producto = producto["nombre"]
+                if grupo in productos_por_grupo and productos_por_grupo[grupo] != id_producto:
+                    raise ValueError("Las variantes asociadas deben pertenecer al mismo producto")
+                if datos["marca"] and producto["marca"] and (
+                    str(datos["marca"]).casefold() != str(producto["marca"]).casefold()
+                ):
+                    raise ValueError(f"El SKU {sku} pertenece a otra marca")
+                productos_por_grupo[grupo] = id_producto
+                marcas_por_grupo[grupo] = int(producto["id_marca"])
                 cursor.execute(
                     """
                     UPDATE variante_producto

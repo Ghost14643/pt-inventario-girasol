@@ -117,6 +117,10 @@ class InventoryStatusRequest(BaseModel):
     activo: bool
 
 
+class InventoryNameRequest(BaseModel):
+    nombre: str = Field(min_length=1, max_length=100)
+
+
 class InventoryReceivingItem(BaseModel):
     tipo: Literal["existente", "nueva"]
     cantidad: int = Field(strict=True, gt=0, le=10_000)
@@ -211,6 +215,9 @@ class InvoiceLineItem(BaseModel):
     codigo_proveedor: str = Field(default="", max_length=50)
     nombre: str = Field(default="", max_length=100)
     marca: str = Field(default="", max_length=50)
+    grupo_producto: str = Field(default="", max_length=50)
+    talla: str = Field(default="", max_length=10)
+    color: str = Field(default="", max_length=30)
     cantidad: int = Field(gt=0)
     precio_costo: float | None = Field(default=None, ge=0)
     precio_venta: float | None = Field(default=None, ge=0)
@@ -228,6 +235,7 @@ class InvoiceReviewResponse(BaseModel):
         "PENDIENTE_APROBACION",
         "EN_PROCESO_APROBACION",
         "APROBADA",
+        "ELIMINANDO",
     ]
     estado_ocr: str
     items: list[InvoiceLineItem]
@@ -453,6 +461,22 @@ def update_inventory_status(
 ) -> dict[str, Any]:
     try:
         return inventario.cambiar_estado_producto(id_producto, data.activo)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.patch("/inventory/{id_producto}/name")
+def update_inventory_name(
+    id_producto: int,
+    data: InventoryNameRequest,
+    _: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    try:
+        return inventario.actualizar_nombre_producto(id_producto, data.nombre)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -892,6 +916,26 @@ def update_invoice_items(
     if existing is None:
         raise HTTPException(status_code=404, detail="Factura no encontrada")
     raise HTTPException(status_code=409, detail="Solo se pueden editar facturas pendientes de aprobación")
+
+
+@app.delete("/api/facturas/{factura_id}", status_code=204)
+def delete_invoice(
+    factura_id: str,
+    _: dict[str, Any] = Depends(require_session),
+) -> Response:
+    try:
+        deleted = facturas_mongodb.eliminar_factura_pendiente(factura_id)
+        if deleted:
+            return Response(status_code=204)
+        existing = facturas_mongodb.obtener_factura(factura_id)
+    except PyMongoError as exc:
+        raise HTTPException(status_code=503, detail="No fue posible eliminar la factura desde MongoDB") from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Factura no encontrada")
+    raise HTTPException(status_code=409, detail="Solo se pueden eliminar facturas pendientes")
 
 
 @app.put(

@@ -53,6 +53,8 @@ export const inventoryService = {
       .then((r) => r.data),
   setActive: (id, activo) =>
     api.patch(`/inventory/${id}/status`, { activo }).then((r) => r.data),
+  updateName: (id, nombre) =>
+    api.patch(`/inventory/${id}/name`, { nombre }).then((r) => r.data),
   summary: (stockLowMax = 5) =>
     api
       .get("/inventory/summary", { params: { stock_bajo_maximo: stockLowMax } })
@@ -88,6 +90,8 @@ export const invoiceService = {
     api.put(`/api/facturas/${encodeURIComponent(id)}`, { items }).then((r) => r.data),
   approve: (id) =>
     api.put(`/api/facturas/${encodeURIComponent(id)}/aprobar`).then((r) => r.data),
+  remove: (id) =>
+    api.delete(`/api/facturas/${encodeURIComponent(id)}`),
 };
 
 export const salesService = {
