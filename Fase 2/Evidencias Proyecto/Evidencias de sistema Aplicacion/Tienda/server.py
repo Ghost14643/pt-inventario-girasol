@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import logging
 import os
 import sys
 import html
@@ -51,6 +52,7 @@ TAURI_DEV_ORIGIN = os.getenv("TAURI_DEV_ORIGIN", "http://localhost:1420")
 REACT_DEV_ORIGIN = os.getenv("REACT_DEV_ORIGIN", "http://localhost:5173")
 
 app = FastAPI(title="Tienda Local API", version="0.1.0")
+_logger = logging.getLogger(__name__)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -974,6 +976,10 @@ def approve_invoice(
     except ConnectionError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except MySQLError as exc:
+        _logger.exception(
+            "No se pudo ingresar la factura %s al inventario en MariaDB",
+            factura_id,
+        )
         raise HTTPException(status_code=503, detail="No fue posible actualizar el inventario en MariaDB; reintenta la aprobación") from exc
 
     try:
