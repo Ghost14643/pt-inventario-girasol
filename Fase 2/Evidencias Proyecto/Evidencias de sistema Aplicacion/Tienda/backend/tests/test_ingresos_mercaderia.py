@@ -17,9 +17,16 @@ class FakeConnection:
                 "id_variante": 7,
                 "id_producto": 3,
                 "nombre": "Camiseta básica",
-                "activo": True,
+                "activo": 1,
             }
         }
+        self.brands = {"girasol": 1}
+        self.new_products: dict[int, dict[str, object]] = {}
+        self.pending_brands: dict[str, int] = {}
+        self.pending_products: dict[int, dict[str, object]] = {}
+        self.next_brand_id = 2
+        self.next_product_id = 4
+        self.next_variant_id = 8
         self.stock = {7: 10}
         self.prices = {3: {"precio_venta": Decimal("100"), "precio_costo": None}}
         self.movements: list[tuple[int, int, str, int]] = []
@@ -37,10 +44,17 @@ class FakeConnection:
 
     def commit(self) -> None:
         self.applied.update(self.pending_invoices)
+        self.brands.update(
+            {name.casefold(): brand_id for name, brand_id in self.pending_brands.items()}
+        )
+        self.new_products.update(self.pending_products)
         for id_variante, cantidad in self.pending_stock.items():
-            self.stock[id_variante] += cantidad
+            self.stock[id_variante] = self.stock.get(id_variante, 0) + cantidad
         for id_producto, (precio_venta, precio_costo) in self.pending_prices.items():
-            self.prices[id_producto]["precio_venta"] = precio_venta
+            self.prices.setdefault(
+                id_producto,
+                {"precio_venta": precio_venta, "precio_costo": None},
+            )["precio_venta"] = precio_venta
             if precio_costo is not None:
                 self.prices[id_producto]["precio_costo"] = precio_costo
         self.movements.extend(self.pending_movements)
@@ -62,16 +76,20 @@ class FakeConnection:
         self.pending_stock.clear()
         self.pending_prices.clear()
         self.pending_movements.clear()
+        self.pending_brands.clear()
+        self.pending_products.clear()
 
 
 class FakeCursor:
     def __init__(self, connection: FakeConnection) -> None:
         self.connection = connection
         self.row: dict[str, object] | None = None
+        self.lastrowid: int | None = None
 
     def execute(self, statement: str, params: tuple[object, ...] | None = None) -> None:
         sql = " ".join(statement.split())
         self.row = None
+        self.lastrowid = None
         if sql.startswith("INSERT INTO ingreso_factura_aprobada"):
             factura_id = str(params[0])
             if factura_id in self.connection.applied:
@@ -83,7 +101,27 @@ class FakeCursor:
                 self.row = {"factura_id": factura_id}
         elif sql.startswith("SELECT vp.id_variante, p.id_producto, p.nombre"):
             product = self.connection.products.get(str(params[0]))
-            self.row = product if product and product["activo"] else None
+            self.row = product
+        elif sql.startswith("SELECT id_marca FROM marca"):
+            brand_id = self.connection.brands.get(str(params[0]).casefold())
+            if brand_id is not None:
+                self.row = {"id_marca": brand_id}
+        elif sql.startswith("INSERT INTO marca"):
+            self.lastrowid = self.connection.next_brand_id
+            self.connection.next_brand_id += 1
+            self.connection.pending_brands[str(params[0])] = self.lastrowid
+        elif sql.startswith("INSERT INTO producto"):
+            self.lastrowid = self.connection.next_product_id
+            self.connection.next_product_id += 1
+            self.connection.pending_products[self.lastrowid] = {
+                "id_marca": int(params[0]),
+                "codigo_base": str(params[1]),
+                "nombre": str(params[2]),
+            }
+        elif sql.startswith("INSERT INTO variante_producto"):
+            self.lastrowid = self.connection.next_variant_id
+            self.connection.next_variant_id += 1
+            self.connection.pending_stock[self.lastrowid] = int(params[2])
         elif sql.startswith("UPDATE variante_producto"):
             cantidad, id_variante = int(params[0]), int(params[1])
             self.connection.pending_stock[id_variante] = (
@@ -158,7 +196,7 @@ class ApplyApprovedInvoiceTests(unittest.TestCase):
             "backend.repositorios.ingresos_mercaderia.conectar_mariadb",
             return_value=connection,
         ):
-            with self.assertRaisesRegex(LookupError, "NO-EXISTE"):
+            with self.assertRaisesRegex(ValueError, "producto nuevo NO-EXISTE necesita un nombre"):
                 aplicar_factura_aprobada(
                     "c" * 24,
                     [{"sku": "NO-EXISTE", "cantidad": 4, "precio_venta": 1200}],
@@ -169,14 +207,56 @@ class ApplyApprovedInvoiceTests(unittest.TestCase):
         self.assertFalse(connection.applied)
         self.assertEqual(connection.rollbacks, 1)
 
-    def test_inactive_product_cannot_receive_invoice_stock(self) -> None:
+    def test_new_invoice_products_are_created_with_existing_or_new_brands(self) -> None:
         connection = FakeConnection()
-        connection.products["CAM-001"]["activo"] = False
         with patch(
             "backend.repositorios.ingresos_mercaderia.conectar_mariadb",
             return_value=connection,
         ):
-            with self.assertRaisesRegex(LookupError, "producto activo"):
+            result = aplicar_factura_aprobada(
+                "e" * 24,
+                [
+                    {
+                        "sku": "NEW-001",
+                        "nombre": "Vestido nuevo",
+                        "marca": "Girasol",
+                        "cantidad": 3,
+                        "precio_venta": 1200,
+                        "precio_costo": 600,
+                    },
+                    {
+                        "sku": "NEW-002",
+                        "nombre": "Blusa nueva",
+                        "marca": "Nueva marca",
+                        "cantidad": 2,
+                        "precio_venta": 1500,
+                    },
+                ],
+                5,
+            )
+
+        self.assertEqual(connection.stock[8], 3)
+        self.assertEqual(connection.stock[9], 2)
+        self.assertEqual(connection.new_products[4]["id_marca"], 1)
+        self.assertEqual(connection.new_products[5]["id_marca"], 2)
+        self.assertEqual(connection.brands["nueva marca"], 2)
+        self.assertEqual(
+            connection.movements,
+            [
+                (8, 3, f"Factura {'e' * 24}", 5),
+                (9, 2, f"Factura {'e' * 24}", 5),
+            ],
+        )
+        self.assertEqual(len(result["items"]), 2)
+
+    def test_inactive_product_cannot_receive_invoice_stock(self) -> None:
+        connection = FakeConnection()
+        connection.products["CAM-001"]["activo"] = 0
+        with patch(
+            "backend.repositorios.ingresos_mercaderia.conectar_mariadb",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(LookupError, "está inactivo"):
                 aplicar_factura_aprobada(
                     "d" * 24,
                     [{"sku": "CAM-001", "cantidad": 4, "precio_venta": 1200}],

@@ -12,7 +12,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { inventoryService, invoiceService } from '../services/api.js';
+import { brandService, inventoryService, invoiceService } from '../services/api.js';
 
 const pendingStatus = 'PENDIENTE_APROBACION';
 const processingStatus = 'EN_PROCESO_APROBACION';
@@ -31,6 +31,7 @@ function toEditableItems(items = []) {
   return items.map((item) => ({
     ...item,
     cantidad: String(item.cantidad),
+    marca: item.marca || '',
     precio_costo: item.precio_costo == null ? '' : String(item.precio_costo),
     precio_venta: item.precio_venta == null ? '' : String(item.precio_venta),
   }));
@@ -40,6 +41,7 @@ export function InvoiceReceivingPanel() {
   const [file, setFile] = React.useState(null);
   const [invoices, setInvoices] = React.useState([]);
   const [catalogue, setCatalogue] = React.useState([]);
+  const [brands, setBrands] = React.useState([]);
   const [selectedId, setSelectedId] = React.useState('');
   const [items, setItems] = React.useState([]);
   const [loading, setLoading] = React.useState(true);
@@ -71,6 +73,9 @@ export function InvoiceReceivingPanel() {
     inventoryService.list()
       .then(setCatalogue)
       .catch((cause) => setError(errorMessage(cause, 'No se pudo cargar el catálogo para vincular los SKU.')));
+    brandService.list()
+      .then(setBrands)
+      .catch((cause) => setError(errorMessage(cause, 'No se pudieron cargar las marcas.')));
   }, []);
 
   React.useEffect(() => {
@@ -126,7 +131,9 @@ export function InvoiceReceivingPanel() {
   }
 
   function selectInventorySku(index, value) {
-    const product = catalogue.find((row) => String(row.barcode).trim() === value.trim());
+    const product = catalogue.find((row) =>
+      String(row.barcode || row.sku || '').trim().toLowerCase() === value.trim().toLowerCase(),
+    );
     setItems((current) => current.map((item, itemIndex) => {
       if (itemIndex !== index) return item;
       if (!product) return { ...item, sku: value };
@@ -134,6 +141,7 @@ export function InvoiceReceivingPanel() {
         ...item,
         sku: value,
         nombre: product.Prenda || item.nombre,
+        marca: product.Marca || item.marca,
         precio_venta: String(Number(product.Precio || 0)),
       };
     }));
@@ -148,6 +156,7 @@ export function InvoiceReceivingPanel() {
       sku: item.sku.trim(),
       codigo_proveedor: item.codigo_proveedor.trim(),
       nombre: item.nombre.trim(),
+      marca: item.marca.trim(),
       cantidad: Number(item.cantidad),
       precio_costo: item.precio_costo === '' ? null : Number(item.precio_costo),
       precio_venta: item.precio_venta === '' ? null : Number(item.precio_venta),
@@ -156,12 +165,15 @@ export function InvoiceReceivingPanel() {
       !item.sku
       || !Number.isInteger(item.cantidad)
       || item.cantidad < 1
+      || (!catalogue.some((product) =>
+        String(product.barcode || product.sku || '').trim().toLowerCase() === item.sku.toLowerCase(),
+      ) && (!item.nombre || !item.marca))
       || item.precio_venta == null
       || !Number.isFinite(item.precio_venta)
       || item.precio_venta < 0
       || (item.precio_costo != null && (!Number.isFinite(item.precio_costo) || item.precio_costo < 0))
     )) {
-      setError('Completa un SKU existente, una cantidad entera y un precio de venta válido para cada línea.');
+      setError('Completa el SKU, la cantidad y el precio de venta; para un producto nuevo indica también nombre y marca.');
       return null;
     }
     return cleanItems;
@@ -360,7 +372,7 @@ export function InvoiceReceivingPanel() {
                 </div>
               </div>
               <div className="invoice-review__toolbar">
-                <span>Selecciona el SKU del catálogo y confirma el precio de venta para cada producto.</span>
+                <span>Vincula un SKU existente o ingresa uno nuevo; para productos nuevos, indica una marca existente o escribe una nueva.</span>
                 <div>
                   <button
                     className="secondary-button"
@@ -379,6 +391,7 @@ export function InvoiceReceivingPanel() {
                         sku: '',
                         codigo_proveedor: '',
                         nombre: '',
+                        marca: '',
                         cantidad: '1',
                         precio_costo: '',
                         precio_venta: '',
@@ -392,15 +405,20 @@ export function InvoiceReceivingPanel() {
               </div>
               <datalist id="girasol-inventory-skus">
                 {catalogue.map((product) => (
-                  <option key={product.id} value={product.barcode}>
+                  <option key={product.id} value={product.barcode || product.sku}>
                     {product.Prenda} · {product.Marca}
                   </option>
+                ))}
+              </datalist>
+              <datalist id="girasol-inventory-brands">
+                {brands.map((brand) => (
+                  <option key={brand.id} value={brand.nombre} />
                 ))}
               </datalist>
               <div className="table-wrap">
                 <table className="data-table invoice-table">
                   <thead>
-                    <tr><th>SKU Girasol / proveedor</th><th>Producto</th><th>Cant.</th><th>Costo compra</th><th>Precio venta</th><th></th></tr>
+                    <tr><th>SKU Girasol / proveedor</th><th>Producto</th><th>Marca</th><th>Cant.</th><th>Costo compra</th><th>Precio venta</th><th></th></tr>
                   </thead>
                   <tbody>
                     {items.length ? items.map((item, index) => (
@@ -410,6 +428,9 @@ export function InvoiceReceivingPanel() {
                           {item.codigo_proveedor && <small className="invoice-provider-code">Prov.: {item.codigo_proveedor}</small>}
                         </td>
                         <td><input aria-label="Producto" value={item.nombre} disabled={!canEdit || Boolean(busy)} onChange={(event) => changeItem(index, 'nombre', event.target.value)} /></td>
+                        <td>
+                          <input aria-label="Marca" list="girasol-inventory-brands" value={item.marca} placeholder="Existente o nueva" disabled={!canEdit || Boolean(busy)} onChange={(event) => changeItem(index, 'marca', event.target.value)} />
+                        </td>
                         <td><input aria-label="Cantidad" type="number" min="1" step="1" value={item.cantidad} disabled={!canEdit || Boolean(busy)} onChange={(event) => changeItem(index, 'cantidad', event.target.value)} /></td>
                         <td><input aria-label="Costo de compra" type="number" min="0" step="1" value={item.precio_costo} disabled={!canEdit || Boolean(busy)} onChange={(event) => changeItem(index, 'precio_costo', event.target.value)} /></td>
                         <td><input aria-label="Precio de venta" type="number" min="0" step="1" value={item.precio_venta} disabled={!canEdit || Boolean(busy)} onChange={(event) => changeItem(index, 'precio_venta', event.target.value)} /></td>
@@ -428,7 +449,7 @@ export function InvoiceReceivingPanel() {
                         </td>
                       </tr>
                     )) : (
-                      <tr><td colSpan="6" className="table-message">No se detectaron productos automáticamente. Usa “Agregar producto” o revisa la factura.</td></tr>
+                      <tr><td colSpan="7" className="table-message">No se detectaron productos automáticamente. Usa “Agregar producto” o revisa la factura.</td></tr>
                     )}
                   </tbody>
                 </table>

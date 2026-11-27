@@ -210,6 +210,7 @@ class InvoiceLineItem(BaseModel):
     sku: str = Field(default="", max_length=50)
     codigo_proveedor: str = Field(default="", max_length=50)
     nombre: str = Field(default="", max_length=100)
+    marca: str = Field(default="", max_length=50)
     cantidad: int = Field(gt=0)
     precio_costo: float | None = Field(default=None, ge=0)
     precio_venta: float | None = Field(default=None, ge=0)
