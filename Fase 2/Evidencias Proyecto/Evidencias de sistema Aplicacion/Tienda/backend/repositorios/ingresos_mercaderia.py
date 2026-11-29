@@ -307,21 +307,36 @@ def aplicar_factura_aprobada(
                 )
                 producto = cursor.fetchone()
                 sku_consultado = True
+            producto_padre = None
             if producto is None and codigo_base:
                 cursor.execute(
                     columnas_variante
                     + """
                     WHERE LOWER(TRIM(p.codigo_base)) = LOWER(%s)
-                      AND (%s = '' OR LOWER(TRIM(m.nombre)) = LOWER(%s))
+                      AND LOWER(COALESCE(TRIM(vp.talla), '')) = LOWER(%s)
+                      AND LOWER(COALESCE(TRIM(vp.color), '')) = LOWER(%s)
                     ORDER BY vp.id_variante
                     LIMIT 1
                     FOR UPDATE
                     """,
-                    (codigo_base, marca, marca),
+                    (codigo_base, talla, color),
                 )
                 producto = cursor.fetchone()
+                if producto is None:
+                    cursor.execute(
+                        """
+                        SELECT p.id_producto, p.nombre, p.activo, p.id_marca,
+                               p.codigo_base, TRIM(m.nombre) AS marca
+                        FROM producto AS p
+                        LEFT JOIN marca AS m ON m.id_marca = p.id_marca
+                        WHERE LOWER(TRIM(p.codigo_base)) = LOWER(%s)
+                        LIMIT 1
+                        FOR UPDATE
+                        """,
+                        (codigo_base,),
+                    )
+                    producto_padre = cursor.fetchone()
 
-            producto_padre = None
             if producto is not None:
                 talla_existente = str(producto.get("talla") or "").strip()
                 color_existente = str(producto.get("color") or "").strip()
@@ -358,7 +373,7 @@ def aplicar_factura_aprobada(
                 and marca.casefold() != str(producto_padre["marca"]).casefold()
             ):
                 raise ValueError(
-                    f"El SKU proveedor {codigo_proveedor} pertenece a otra marca"
+                    f"El código base {codigo_base or codigo_proveedor} pertenece a otra marca"
                 )
 
             id_producto_existente = (

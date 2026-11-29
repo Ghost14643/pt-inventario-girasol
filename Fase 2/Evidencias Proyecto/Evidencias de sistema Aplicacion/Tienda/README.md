@@ -309,9 +309,9 @@ El frontend estará disponible en modo desarrollo con hot-reload.
 - **Backend**: `http://127.0.0.1:8000/` (endpoints REST)
 - **API Docs**: `http://127.0.0.1:8000/docs` (Swagger interactivo)
 
-### Aplicación completa en Docker (desarrollo)
+### Aplicación completa en Docker
 
-Con Docker Desktop disponible, configura `DB_PASSWORD` y `MARIADB_ROOT_PASSWORD` en `.env` y levanta los servicios:
+Configura `DB_PASSWORD`, `MARIADB_ROOT_PASSWORD` y, al desplegar en otro host, `VITE_API_BASE_URL` en `.env`. Levanta los servicios:
 
 ```powershell
 docker compose up -d --build
@@ -319,7 +319,9 @@ docker compose ps
 docker compose logs -f dev
 ```
 
-Los servicios `frontend` y `dev` montan el código del workspace y recargan sus cambios al guardar. La interfaz queda en `http://localhost:5174` y el frontend apunta por defecto a `http://localhost:8765`. Al desplegar en otro host, define `VITE_API_BASE_URL` en el `.env` con la dirección pública de la API y recrea el servicio `frontend`. MariaDB y MongoDB se levantan en Compose y conservan sus datos en volúmenes. Para comprobar que el backend del contenedor compila:
+El contenedor `frontend` construye la aplicación con Vite y sirve los archivos estáticos con Nginx en `http://localhost:5174`; no expone el servidor de desarrollo de Vite. La URL de la API se incorpora durante la compilación mediante `VITE_API_BASE_URL` (por defecto `http://localhost:8765`). El backend queda en el puerto `8765`; MariaDB solo publica `3307` en `127.0.0.1` para administración local o mediante un túnel SSH. MariaDB y MongoDB conservan sus datos en volúmenes. Los cambios de código requieren reconstruir el servicio correspondiente. Para desarrollo local del frontend, desde `frontend` configura `$env:VITE_API_BASE_URL = "http://127.0.0.1:8765"` en PowerShell y ejecuta `npm run dev`.
+
+Para comprobar que el backend del contenedor compila:
 
 ```powershell
 docker compose exec dev python -m py_compile server.py backend/logica/ventas.py backend/logica/arqueo.py

@@ -128,6 +128,27 @@ class FakeCursor:
                 ),
                 None,
             )
+        elif sql.startswith("SELECT p.id_producto, p.nombre, p.activo"):
+            codigo_base = str(params[0]).casefold()
+            brand_names = {
+                brand_id: name
+                for name, brand_id in self.connection.brands.items()
+            }
+            self.row = next(
+                (
+                    {
+                        "id_producto": product_id,
+                        "nombre": product["nombre"],
+                        "activo": product.get("activo", 1),
+                        "id_marca": product["id_marca"],
+                        "codigo_base": product["codigo_base"],
+                        "marca": brand_names.get(product["id_marca"], ""),
+                    }
+                    for product_id, product in self._all_products().items()
+                    if str(product["codigo_base"]).casefold() == codigo_base
+                ),
+                None,
+            )
         elif sql.startswith("SELECT vp.id_variante"):
             variants = self._variant_rows()
             if "COALESCE(NULLIF(TRIM(vp.codigo_proveedor)" in sql:
@@ -156,6 +177,14 @@ class FakeCursor:
                     ).casefold()
                     == code_base
                 ]
+                if "LOWER(COALESCE(TRIM(vp.talla)" in sql:
+                    size, color = str(params[1]).casefold(), str(params[2]).casefold()
+                    variants = [
+                        row
+                        for row in variants
+                        if str(row.get("talla") or "").casefold() == size
+                        and str(row.get("color") or "").casefold() == color
+                    ]
             else:
                 sku = str(params[0]).casefold()
                 variants = [
@@ -514,6 +543,50 @@ class ApplyApprovedInvoiceTests(unittest.TestCase):
             },
         )
         self.assertEqual(connection.stock[8], 2)
+
+    def test_invoice_code_base_reuses_product_without_variants(self) -> None:
+        connection = FakeConnection()
+        connection.new_products[4] = {
+            "id_marca": 2,
+            "codigo_base": "POL-MAN.01",
+            "nombre": "Polera manga corta",
+        }
+        connection.brands["andes"] = 2
+        connection.next_product_id = 5
+        with patch(
+            "backend.repositorios.ingresos_mercaderia.conectar_mariadb",
+            return_value=connection,
+        ):
+            aplicar_factura_aprobada(
+                "l" * 24,
+                [
+                    {
+                        "sku": "",
+                        "codigo_proveedor": "PROV-991",
+                        "codigo_base": "POL-MAN.01",
+                        "grupo_producto": "polera-grupo",
+                        "nombre": "Polera manga corta",
+                        "marca": "Andes",
+                        "talla": "S",
+                        "color": "Rosa",
+                        "cantidad": 2,
+                        "precio_venta": 1500,
+                    }
+                ],
+                5,
+            )
+
+        self.assertEqual(connection.new_products[4]["codigo_base"], "POL-MAN.01")
+        self.assertEqual(
+            connection.variants[8],
+            {
+                "id_producto": 4,
+                "sku": "POL-MAN-01-RO-S",
+                "codigo_proveedor": "PROV-991",
+                "talla": "S",
+                "color": "Rosa",
+            },
+        )
 
     def test_same_supplier_code_creates_distinct_variant_skus(self) -> None:
         connection = FakeConnection()
