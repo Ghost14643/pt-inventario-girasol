@@ -70,7 +70,7 @@ def _asegurar_esquema_legacy(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE TABLE IF NOT EXISTS prenda (id_prenda INTEGER PRIMARY KEY AUTOINCREMENT, nombre TEXT NOT NULL, marca TEXT NOT NULL, precio REAL NOT NULL DEFAULT 0, stock INTEGER NOT NULL DEFAULT 0, barcode TEXT UNIQUE)")
     conn.execute("CREATE TABLE IF NOT EXISTS familiaRopa (idFamiliaRopa INTEGER PRIMARY KEY AUTOINCREMENT, nombreFamilia TEXT NOT NULL UNIQUE)")
     conn.execute("CREATE TABLE IF NOT EXISTS seccionRopa (idSeccionRopa INTEGER PRIMARY KEY AUTOINCREMENT, idFamiliaRopa INTEGER NOT NULL, nombreSeccionRopa TEXT NOT NULL, FOREIGN KEY(idFamiliaRopa) REFERENCES familiaRopa(idFamiliaRopa))")
-    conn.execute("CREATE TABLE IF NOT EXISTS arqueo_diario (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, fecha TEXT NOT NULL, apertura_at TEXT, cierre_at TEXT, ventas_cantidad INTEGER, total_efectivo REAL, total_debito REAL, total_credito REAL, total_transferencia REAL, total_otro REAL, total_ventas REAL, gastos_turno REAL, efectivo_esperado REAL, efectivo_contado REAL, diferencia REAL)")
+    conn.execute("CREATE TABLE IF NOT EXISTS arqueo_diario (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, fecha TEXT NOT NULL, apertura_at TEXT, cierre_at TEXT, ventas_cantidad INTEGER, total_efectivo REAL, total_debito REAL, total_credito REAL, total_transferencia REAL, total_otro REAL, total_ventas REAL, total_abonos_credito REAL, gastos_turno REAL, efectivo_esperado REAL, efectivo_contado REAL, diferencia REAL)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_arqueo_diario_fecha ON arqueo_diario(fecha)")
     conn.commit()
 

@@ -160,6 +160,7 @@ CREATE TABLE abono_credito (
   id_credito INT            NOT NULL,
   id_usuario INT            NOT NULL,
   monto      DECIMAL(10,2)  NOT NULL,
+  metodo_pago VARCHAR(20)  NULL,
   fecha      DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id_abono),
   KEY idx_abono_credito_fecha (id_credito, fecha),

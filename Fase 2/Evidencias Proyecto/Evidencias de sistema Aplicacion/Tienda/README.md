@@ -356,6 +356,8 @@ Para disponer de Tesseract y el paquete de idioma español en la API local, reco
 
 ### Crédito Girasol y datos de demostración
 
+Los abonos de Crédito Girasol permiten elegir tarjeta de crédito (opción predeterminada), débito, transferencia o efectivo. Se incluyen en el arqueo bajo el medio realmente seleccionado, sin aumentar el total de ventas; el saldo financiado original se muestra por separado. Los abonos antiguos sin medio registrado se agrupan en “Otros” y no se suponen efectivo.
+
 La clasificación operativa se calcula por RUT: menor a 11.000.000 se muestra como **Antigua**, con tope de $500.000 CLP; desde 11.000.000 se muestra como **Nueva**, con máximo de $100.000 CLP. El nivel de crédito sigue determinando pie y cuotas: una clienta nueva sin historial comienza con el nivel Inicial ($50.000 de cupo vigente, pie mínimo de 40% y hasta 3 cuotas). Estos RUT son un criterio acordado para la demo, no un registro verificable de antigüedad.
 
 Para poblar una base que confirmes que es exclusivamente de demostración, el script solicita interactivamente los RUT y nombres exactos de las cuatro clientas autorizadas. Verifica los datos existentes y no cambia sus nombres ni topes de crédito. Cada venta utiliza una variante activa con stock y costo configurado, descuenta una unidad y genera cuotas pendientes; queda identificada como `DEMO` en la hoja de crédito. El comando requiere escribir el nombre exacto de `DB_DATABASE`; no lo ejecutes sobre una base real:

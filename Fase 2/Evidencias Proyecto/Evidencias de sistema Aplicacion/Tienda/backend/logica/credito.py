@@ -89,6 +89,7 @@ def asegurar_esquema_credito(cursor) -> None:
             id_credito INT NOT NULL,
             id_usuario INT NOT NULL,
             monto DECIMAL(10,2) NOT NULL,
+            metodo_pago VARCHAR(20) NULL,
             fecha DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (id_abono),
             KEY idx_abono_credito_fecha (id_credito, fecha),
@@ -98,6 +99,11 @@ def asegurar_esquema_credito(cursor) -> None:
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         """
     )
+    cursor.execute("SHOW COLUMNS FROM abono_credito LIKE 'metodo_pago'")
+    if cursor.fetchone() is None:
+        cursor.execute(
+            "ALTER TABLE abono_credito ADD COLUMN metodo_pago VARCHAR(20) NULL"
+        )
     cursor.execute(
         """
         CREATE TABLE IF NOT EXISTS detalle_abono_credito (
@@ -298,10 +304,25 @@ def registrar_credito_venta(
     }
 
 
-def registrar_abono(id_credito: int, *, monto: int | float | Decimal, id_usuario: int) -> dict[str, Any]:
+def registrar_abono(
+    id_credito: int,
+    *,
+    monto: int | float | Decimal,
+    id_usuario: int,
+    metodo_pago: str = "credito",
+) -> dict[str, Any]:
     amount = _dinero(monto)
     if amount <= 0:
         raise ValueError("El abono debe ser mayor que cero")
+    payment_method = str(metodo_pago or "").strip().lower()
+    if payment_method not in {
+        "efectivo",
+        "debito",
+        "credito",
+        "transferencia",
+        "otro",
+    }:
+        raise ValueError("El medio de pago del abono no es válido")
     conn = _conexion()
     cursor = conn.cursor(dictionary=True)
     try:
@@ -336,7 +357,13 @@ def registrar_abono(id_credito: int, *, monto: int | float | Decimal, id_usuario
         if amount > outstanding:
             raise ValueError(f"El abono supera el saldo pendiente de {int(outstanding)}")
 
-        cursor.execute("INSERT INTO abono_credito (id_credito, id_usuario, monto) VALUES (%s, %s, %s)", (id_credito, id_usuario, amount))
+        cursor.execute(
+            """
+            INSERT INTO abono_credito (id_credito, id_usuario, monto, metodo_pago)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (id_credito, id_usuario, amount, payment_method),
+        )
         id_abono = int(cursor.lastrowid)
         remaining = amount
         today = date.today()
@@ -373,7 +400,13 @@ def registrar_abono(id_credito: int, *, monto: int | float | Decimal, id_usuario
             pagado_id = _estado_id(cursor, "Pagado")
             cursor.execute("UPDATE credito SET id_estado_credito = %s WHERE id_credito = %s", (pagado_id, id_credito))
         conn.commit()
-        return {"id_abono": id_abono, "monto": float(amount), "saldo_pendiente": float(outstanding - amount), "asignaciones": allocations}
+        return {
+            "id_abono": id_abono,
+            "monto": float(amount),
+            "metodo_pago": payment_method,
+            "saldo_pendiente": float(outstanding - amount),
+            "asignaciones": allocations,
+        }
     except Exception:
         conn.rollback()
         raise

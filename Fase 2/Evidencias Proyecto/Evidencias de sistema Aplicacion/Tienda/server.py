@@ -174,6 +174,9 @@ class SaleRequest(BaseModel):
 
 class CreditPaymentRequest(BaseModel):
     monto: Decimal = Field(gt=0)
+    metodo_pago: Literal[
+        "efectivo", "debito", "credito", "transferencia", "otro"
+    ] = "credito"
 
 
 class CreditEstimateItem(BaseModel):
@@ -690,6 +693,7 @@ def add_credit_payment(
             id_credito,
             monto=data.monto,
             id_usuario=int(session["id_usuario"]),
+            metodo_pago=data.metodo_pago,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

@@ -10,7 +10,7 @@ from backend.logica.credito import asegurar_esquema_credito
 _NEW_COLUMNS = {
     "apertura_at": "TEXT", "cierre_at": "TEXT", "ventas_cantidad": "INTEGER",
     "total_debito": "REAL", "total_credito": "REAL", "total_credito_girasol": "REAL", "total_otro": "REAL",
-    "gastos_turno": "REAL", "efectivo_esperado": "REAL",
+    "total_abonos_credito": "REAL", "gastos_turno": "REAL", "efectivo_esperado": "REAL",
     "efectivo_contado": "REAL", "diferencia": "REAL",
 }
 
@@ -25,6 +25,7 @@ def asegurar_esquema() -> None:
                 apertura_at TEXT, cierre_at TEXT, ventas_cantidad INTEGER,
                 total_efectivo REAL, total_debito REAL, total_credito REAL,
                 total_transferencia REAL, total_otro REAL, total_ventas REAL,
+                total_abonos_credito REAL,
                 gastos_turno REAL, efectivo_esperado REAL, efectivo_contado REAL,
                 diferencia REAL
             )
@@ -141,6 +142,17 @@ def _ventas_del_turno(fecha: str, apertura_at: str | None) -> dict[str, Any]:
                 (inicio, fin),
             )
         rows = cursor.fetchall()
+        cursor.execute(
+            """
+            SELECT COALESCE(NULLIF(LOWER(TRIM(metodo_pago)), ''), 'otro') metodo,
+                   COALESCE(SUM(monto), 0) total
+            FROM abono_credito
+            WHERE fecha >= %s AND fecha < %s
+            GROUP BY COALESCE(NULLIF(LOWER(TRIM(metodo_pago)), ''), 'otro')
+            """,
+            (inicio, fin),
+        )
+        abonos = cursor.fetchall()
     finally:
         cursor.close(); conn.close()
     totals = {key: 0.0 for key in ("efectivo", "debito", "credito", "credito_girasol", "transferencia", "otro")}
@@ -151,7 +163,21 @@ def _ventas_del_turno(fecha: str, apertura_at: str | None) -> dict[str, Any]:
             method = "otro"
         totals[method] += float(row["total"] or 0)
         count += int(row["cantidad"] or 0)
-    return {"ventas_cantidad": count, **{f"total_{key}": value for key, value in totals.items()}, "total_ventas": sum(totals.values())}
+    total_ventas = sum(totals.values())
+    total_abonos_credito = 0.0
+    for row in abonos:
+        method = _normalizar_metodo_pago(row.get("metodo"))
+        if method not in totals:
+            method = "otro"
+        amount = float(row["total"] or 0)
+        totals[method] += amount
+        total_abonos_credito += amount
+    return {
+        "ventas_cantidad": count,
+        **{f"total_{key}": value for key, value in totals.items()},
+        "total_ventas": total_ventas,
+        "total_abonos_credito": total_abonos_credito,
+    }
 
 
 def consultar_arqueo_fecha(fecha: str) -> dict[str, Any]:
@@ -172,7 +198,7 @@ def consultar_arqueo_fecha(fecha: str) -> dict[str, Any]:
     finally:
         conn.close()
     if status["cerrada"]:
-        sales = {name: float(result.get(name) or 0) for name in ("total_efectivo", "total_debito", "total_credito", "total_credito_girasol", "total_transferencia", "total_otro", "total_ventas")}
+        sales = {name: float(result.get(name) or 0) for name in ("total_efectivo", "total_debito", "total_credito", "total_credito_girasol", "total_transferencia", "total_otro", "total_ventas", "total_abonos_credito")}
         sales["ventas_cantidad"] = int(result.get("ventas_cantidad") or 0)
     else:
         sales = _ventas_del_turno(fecha, status.get("apertura_at"))
