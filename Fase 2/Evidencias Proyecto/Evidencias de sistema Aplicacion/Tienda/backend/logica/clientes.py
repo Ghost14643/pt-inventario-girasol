@@ -6,7 +6,7 @@ from typing import Any
 from mysql.connector import IntegrityError
 
 from backend.db.conexion import conectar_mydb
-from backend.logica.credito import _perfil, asegurar_esquema_credito
+from backend.logica.credito import _perfil, _tipo_clienta, asegurar_esquema_credito
 
 
 def _rut_parts(rut: str | int) -> tuple[int, str | None]:
@@ -62,7 +62,14 @@ def listar_clientas(search: str = "") -> list[dict[str, Any]]:
             (search_term, term, term, term, term),
         )
         rows = cursor.fetchall()
-        return [{**row, "rut": f"{row['rut']}-{row['digito_ver']}"} for row in rows]
+        return [
+            {
+                **row,
+                "rut": f"{row['rut']}-{row['digito_ver']}",
+                "tipo_clienta": _tipo_clienta(int(row["rut"])),
+            }
+            for row in rows
+        ]
     finally:
         cursor.close()
         conn.close()
@@ -163,7 +170,11 @@ def obtener_clienta(rut: str | int) -> dict[str, Any]:
         row = cursor.fetchone()
         if row is None:
             raise LookupError("Clienta no encontrada")
-        return {**row, "rut": f"{row['rut']}-{row['digito_ver']}"}
+        return {
+            **row,
+            "rut": f"{row['rut']}-{row['digito_ver']}",
+            "tipo_clienta": _tipo_clienta(number),
+        }
     finally:
         cursor.close()
         conn.close()

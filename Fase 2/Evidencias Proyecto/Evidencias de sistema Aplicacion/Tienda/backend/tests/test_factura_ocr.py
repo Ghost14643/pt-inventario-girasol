@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import unittest
 
-from backend.logica.factura_ocr import parsear_dte_xml, parsear_texto_ocr
+from backend.logica.factura_ocr import (
+    extraer_identidad_dte_xml,
+    parsear_dte_xml,
+    parsear_texto_ocr,
+)
 
 
 class InvoiceExtractionTests(unittest.TestCase):
@@ -32,6 +36,19 @@ class InvoiceExtractionTests(unittest.TestCase):
         self.assertEqual([item["precio_costo"] for item in items], [35892.0, 27687.0])
         self.assertEqual(items[0]["nombre"], "ENTERITO RECTO HALTER")
         self.assertIsNone(items[0]["precio_venta"])
+
+    def test_extracts_supplier_and_folio_from_dte_header(self) -> None:
+        identity = extraer_identidad_dte_xml(
+            b"""<DTE><Documento><Encabezado>
+            <IdDoc><TipoDTE>33</TipoDTE><Folio>12345</Folio></IdDoc>
+            <Emisor><RUTEmisor>76.123.456-0</RUTEmisor></Emisor>
+            </Encabezado></Documento></DTE>"""
+        )
+
+        self.assertEqual(
+            identity,
+            {"rut_emisor": "76.123.456-0", "tipo_dte": "33", "folio": "12345"},
+        )
 
     def test_reads_product_lines_from_tesseract_text(self) -> None:
         text = """\

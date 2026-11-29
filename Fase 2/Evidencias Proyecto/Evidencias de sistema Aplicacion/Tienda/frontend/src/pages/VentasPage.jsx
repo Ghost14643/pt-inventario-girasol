@@ -424,7 +424,9 @@ export function VentasPage({ session, ...props }) {
                   </span>
                   <div>
                     <strong>{selectedClient.nombre}</strong>
-                    <small>{selectedClient.rut}</small>
+                    <small>
+                      {selectedClient.tipo_clienta} · {selectedClient.rut}
+                    </small>
                     <p>
                       Disponible{" "}
                       <b>{money(selectedClient.credito_disponible)}</b> de{" "}
@@ -462,7 +464,9 @@ export function VentasPage({ session, ...props }) {
                       >
                         <span>
                           <strong>{client.nombre}</strong>
-                          <small>{client.rut}</small>
+                          <small>
+                            {client.tipo_clienta} · {client.rut}
+                          </small>
                         </span>
                         <span>
                           <small>Disponible</small>

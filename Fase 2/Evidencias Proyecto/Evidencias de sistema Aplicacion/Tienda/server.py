@@ -228,6 +228,9 @@ class InvoiceLineItem(BaseModel):
 
 class InvoiceItemsUpdate(BaseModel):
     items: list[InvoiceLineItem] = Field(max_length=100)
+    rut_emisor: str = Field(default="", max_length=15)
+    tipo_dte: str = Field(default="", max_length=3)
+    folio: str = Field(default="", max_length=20)
 
 
 class InvoiceReviewResponse(BaseModel):
@@ -242,6 +245,9 @@ class InvoiceReviewResponse(BaseModel):
     ]
     estado_ocr: str
     items: list[InvoiceLineItem]
+    rut_emisor: str | None = None
+    tipo_dte: int | None = None
+    folio: str | None = None
     fecha_creacion: str
     fecha_actualizacion: str
     aprobada_por: int | None = None
@@ -849,6 +855,11 @@ async def scan_invoice(
             content,
             Path(filename).suffix,
         )
+        identidad_dte = (
+            factura_ocr.extraer_identidad_dte_xml(content)
+            if Path(filename).suffix.lower() == ".xml"
+            else None
+        )
         return facturas_mongodb.guardar_factura(
             content,
             filename,
@@ -856,11 +867,14 @@ async def scan_invoice(
             int(session["id_usuario"]),
             items,
             extraction_method,
+            identidad_dte=identidad_dte,
         )
     except factura_ocr.OCREngineUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except facturas_mongodb.FacturaDuplicadaError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="No fue posible guardar la factura en MongoDB") from exc
 
@@ -910,10 +924,19 @@ def update_invoice_items(
         invoice = facturas_mongodb.actualizar_items(
             factura_id,
             [item.model_dump() for item in data.items],
+            identidad_dte={
+                "rut_emisor": data.rut_emisor,
+                "tipo_dte": data.tipo_dte,
+                "folio": data.folio,
+            },
         )
         if invoice is not None:
             return invoice
         existing = facturas_mongodb.obtener_factura(factura_id)
+    except facturas_mongodb.FacturaDuplicadaError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="No fue posible actualizar la factura en MongoDB") from exc
     if existing is None:
@@ -962,6 +985,10 @@ def approve_invoice(
         raise HTTPException(status_code=503, detail="No fue posible actualizar la factura en MongoDB") from exc
 
     try:
+        if not all(invoice.get(field) for field in ("rut_emisor", "tipo_dte", "folio")):
+            raise ValueError(
+                "Completa el RUT emisor, tipo DTE y folio antes de aprobar la factura"
+            )
         aplicar_factura_aprobada(
             factura_id,
             invoice["items"],

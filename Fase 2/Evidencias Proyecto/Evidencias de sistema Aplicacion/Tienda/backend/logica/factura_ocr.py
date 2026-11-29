@@ -120,6 +120,30 @@ def parsear_dte_xml(content: bytes) -> list[dict[str, Any]]:
     return items
 
 
+def extraer_identidad_dte_xml(content: bytes) -> dict[str, Any] | None:
+    try:
+        root = ElementTree.fromstring(content)
+    except (ElementTree.ParseError, DefusedXmlException) as exc:
+        raise ValueError("El archivo XML no tiene una estructura válida") from exc
+
+    header = next(
+        (node for node in root.iter() if _local_name(node.tag) == "Encabezado"),
+        None,
+    )
+    if header is None:
+        return None
+    rut_emisor = _child_text(header, "RUTEmisor")
+    tipo_dte = _child_text(header, "TipoDTE")
+    folio = _child_text(header, "Folio")
+    if not rut_emisor or not tipo_dte or not folio:
+        return None
+    return {
+        "rut_emisor": rut_emisor,
+        "tipo_dte": tipo_dte,
+        "folio": folio,
+    }
+
+
 def parsear_texto_ocr(text: str) -> list[dict[str, Any]]:
     lines = [line.strip() for line in text.splitlines()]
     rows: list[tuple[int, str, int, Decimal]] = []

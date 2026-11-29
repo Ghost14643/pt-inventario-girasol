@@ -333,7 +333,15 @@ docker compose exec dev python -m py_compile server.py backend/logica/ventas.py 
 
 En **Ingreso de mercadería → Escanear factura** se puede cargar un XML DTE, PDF o imagen (JPG, PNG o WEBP, hasta 15 MB), revisar y editar sus líneas, asignar el SKU de Girasol y el precio de venta, y aprobar el ingreso. Se intenta primero interpretar el XML del DTE; en PDF se extrae el texto embebido y, si no se detectan líneas, se usa Tesseract en español. Las imágenes se procesan con Tesseract. El OCR funciona dentro del backend local de Docker y no usa servicios externos. La extracción solo propone líneas y la empleada debe revisarlas antes de aprobar.
 
-El costo unitario se toma del DTE o del OCR cuando se detecta; el precio de venta lo define la empleada. La pantalla permite calcularlo aplicando un margen porcentual a las líneas con costo, y sigue permitiendo corregir el resultado línea por línea. Al aprobar, stock, costo de adquisición, precio de venta y movimientos de entrada se actualizan en una transacción SQL. La aprobación es idempotente para evitar duplicar el stock al reintentar una factura.
+El costo unitario se toma del DTE o del OCR cuando se detecta; el precio de venta lo define la empleada. La pantalla permite calcularlo aplicando un margen porcentual a las líneas con costo, y sigue permitiendo corregir el resultado línea por línea. Al aprobar, stock, costo de adquisición, precio de venta y movimientos de entrada se actualizan en una transacción SQL. La aprobación es idempotente para evitar duplicar el stock al reintentar una factura. Además, el sistema compara el SHA-256 del archivo y, cuando se ingresa el RUT emisor, tipo DTE y folio, bloquea el mismo documento fiscal aunque se suba como otro archivo. El XML intenta completar esos datos automáticamente; para PDF/imagen se ingresan manualmente antes de aprobar.
+
+Antes de habilitar nuevas cargas después de actualizar, reindexa las facturas que ya están guardadas. Escribe el nombre exacto de la base MongoDB configurada en `.env`:
+
+```bash
+sudo docker compose exec dev python -m backend.reindex_facturas --confirm-mongo-database girasol
+```
+
+El comando informa las facturas con identificadores duplicados para revisión manual; no elimina ni combina documentos existentes.
 
 Endpoints (requieren una sesión iniciada):
 
@@ -344,6 +352,16 @@ Endpoints (requieren una sesión iniciada):
 - `PUT /api/facturas/{id}/aprobar` aplica el ingreso al inventario.
 
 Para disponer de Tesseract y el paquete de idioma español en la API local, reconstruye el contenedor con `docker compose up -d --build dev`. MongoDB usa la URI `MONGO_URI` (en Compose apunta al servicio `mongodb`) y la base `MONGO_DATABASE`; sus archivos se conservan en el volumen `mongodb_data`.
+
+### Crédito Girasol y datos de demostración
+
+La clasificación operativa se calcula por RUT: menor a 11.000.000 se muestra como **Antigua**, con tope de $500.000 CLP; desde 11.000.000 se muestra como **Nueva**, con máximo de $100.000 CLP. El nivel de crédito sigue determinando pie y cuotas: una clienta nueva sin historial comienza con el nivel Inicial ($50.000 de cupo vigente, pie mínimo de 40% y hasta 3 cuotas). Estos RUT son un criterio acordado para la demo, no un registro verificable de antigüedad.
+
+Para poblar una base que confirmes que es exclusivamente de demostración, el script crea dos clientas ficticias y una venta a crédito para cada una usando variantes activas con stock y costo configurado. Las ventas descuentan una unidad de stock y generan cuotas pendientes. El comando requiere escribir el nombre exacto de `DB_DATABASE`; no lo ejecutes sobre una base real:
+
+```bash
+sudo docker compose exec dev python -m backend.seed_demo_credit_sales --confirm-demo-database tienda_online
+```
 
 ---
 

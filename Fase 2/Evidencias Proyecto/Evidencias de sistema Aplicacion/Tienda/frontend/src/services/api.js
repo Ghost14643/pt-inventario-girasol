@@ -86,8 +86,8 @@ export const invoiceService = {
   pending: () => api.get("/api/facturas/pendientes").then((r) => r.data),
   file: (id) =>
     api.get(`/api/facturas/${encodeURIComponent(id)}/archivo`, { responseType: "blob" }).then((r) => r.data),
-  saveItems: (id, items) =>
-    api.put(`/api/facturas/${encodeURIComponent(id)}`, { items }).then((r) => r.data),
+  saveItems: (id, items, identity) =>
+    api.put(`/api/facturas/${encodeURIComponent(id)}`, { items, ...identity }).then((r) => r.data),
   approve: (id) =>
     api.put(`/api/facturas/${encodeURIComponent(id)}/aprobar`).then((r) => r.data),
   remove: (id) =>

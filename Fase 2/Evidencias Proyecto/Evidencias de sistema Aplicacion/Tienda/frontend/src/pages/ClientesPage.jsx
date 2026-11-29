@@ -136,7 +136,7 @@ export function ClientesPage(props) {
           <div className="client-profile">
             <div className="client-avatar">{initials(selected.nombre)}</div>
             <div>
-              <span>Ficha de clienta</span>
+              <span>Ficha de clienta · {selected.tipo_clienta || "Nueva"}</span>
               <h2>{selected.nombre || "Sin nombre"}</h2>
               <p>RUT {selected.rut || "—"}</p>
             </div>
@@ -325,6 +325,7 @@ export function ClientesPage(props) {
                     <th>Celular</th>
                     <th>Dirección</th>
                     <th>Actividad económica</th>
+                    <th>Segmento</th>
                     <th></th>
                   </tr>
                 </thead>
@@ -347,13 +348,18 @@ export function ClientesPage(props) {
                         <td>{c.direccion || "—"}</td>
                         <td>{c.actividad_economica || "—"}</td>
                         <td>
+                          <span className="category-pill">
+                            {c.tipo_clienta || "Nueva"}
+                          </span>
+                        </td>
+                        <td>
                           <ChevronRight />
                         </td>
                       </tr>
                     ))
                   ) : (
                     <tr>
-                      <td colSpan="6">
+                      <td colSpan="7">
                         <div className="empty-state">
                           <UsersRound />
                           <strong>No hay clientas para mostrar</strong>

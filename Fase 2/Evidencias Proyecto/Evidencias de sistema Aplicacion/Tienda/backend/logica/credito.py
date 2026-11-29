@@ -10,6 +10,9 @@ from backend.db.conexion import conectar_mydb
 
 CENTAVO = Decimal("0.01")
 TOPE_LEGADO_POR_DEFECTO = 100000
+RUT_ANTIGUA_UMBRAL = 11_000_000
+TOPE_CLIENTA_ANTIGUA = 500_000
+TOPE_CLIENTA_NUEVA = 100_000
 POLITICAS = {
     "Inicial": {"minimo_pie": Decimal("0.40"), "maximo_cuotas": 3, "tope_sugerido": 50000},
     "Recurrente": {"minimo_pie": Decimal("0.25"), "maximo_cuotas": 6, "tope_sugerido": 100000},
@@ -49,6 +52,21 @@ def _tope_nivel_credito(nivel: str, tope_cliente: int | Decimal | None) -> int:
     if client_cap and client_cap != TOPE_LEGADO_POR_DEFECTO:
         cap = min(cap, client_cap)
     return int(cap)
+
+
+def _tipo_clienta(rut_cliente: int) -> str:
+    return "Antigua" if int(rut_cliente) < RUT_ANTIGUA_UMBRAL else "Nueva"
+
+
+def _tope_clienta(
+    rut_cliente: int,
+    nivel: str,
+    tope_cliente: int | Decimal | None,
+) -> int:
+    client_cap = int(tope_cliente or 0)
+    if _tipo_clienta(rut_cliente) == "Antigua":
+        return TOPE_CLIENTA_ANTIGUA
+    return min(TOPE_CLIENTA_NUEVA, _tope_nivel_credito(nivel, client_cap))
 
 
 def asegurar_esquema_credito(cursor) -> None:
@@ -156,7 +174,7 @@ def _perfil(cursor, rut_cliente: int, *, bloquear: bool = False) -> dict[str, An
     completed = int((cursor.fetchone() or {}).get("creditos_puntuales") or 0)
     level = _nivel_credito(completed)
     policy = POLITICAS[level]
-    cap = _tope_nivel_credito(level, client.get("tope_credito"))
+    cap = _tope_clienta(rut_cliente, level, client.get("tope_credito"))
 
     balance = _saldo_pendiente(cursor, rut_cliente)
     cursor.execute(
@@ -178,6 +196,7 @@ def _perfil(cursor, rut_cliente: int, *, bloquear: bool = False) -> dict[str, An
     overdue = int((cursor.fetchone() or {}).get("cuotas_vencidas") or 0)
     return {
         "nombre": client["nombre"],
+        "tipo_clienta": _tipo_clienta(rut_cliente),
         "nivel_credito": level,
         "creditos_puntuales_finalizados": completed,
         "minimo_pie_porcentaje": int(policy["minimo_pie"] * 100),
