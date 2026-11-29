@@ -23,7 +23,8 @@ class FakeCursor:
         elif "FROM venta v" in normalized:
             self.rows = [
                 {"metodo": "crédito", "cantidad": 1, "total": 4000},
-                {"metodo": "crédito girasol", "cantidad": 1, "total": 10000},
+                {"metodo": "crédito girasol", "cantidad": 1, "total": 8500},
+                {"metodo": "débito", "cantidad": 0, "total": 1500},
                 {"metodo": "efectivo", "cantidad": 1, "total": 2000},
             ]
         else:
@@ -65,8 +66,9 @@ class CashRegisterCreditPaymentsTests(unittest.TestCase):
             result = _ventas_del_turno("2026-11-29", "2026-11-29 09:00:00")
 
         self.assertEqual(result["total_credito"], 9000)
+        self.assertEqual(result["total_debito"], 1500)
         self.assertEqual(result["total_efectivo"], 2000)
-        self.assertEqual(result["total_credito_girasol"], 10000)
+        self.assertEqual(result["total_credito_girasol"], 8500)
         self.assertEqual(result["total_otro"], 250)
         self.assertEqual(result["total_abonos_credito"], 5250)
         self.assertEqual(result["total_ventas"], 16000)

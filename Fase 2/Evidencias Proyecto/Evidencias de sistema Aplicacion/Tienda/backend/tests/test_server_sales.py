@@ -31,6 +31,31 @@ class CreateSaleIdentityTests(unittest.TestCase):
         self.assertEqual(register.call_args.kwargs["id_usuario"], 42)
         self.assertNotIn("rut_empleado", register.call_args.kwargs)
 
+    def test_credit_sale_passes_debit_down_payment_to_sale_logic(self) -> None:
+        payload = server.SaleRequest(
+            subtotal=24990,
+            productos=[
+                {
+                    "sku": "DEMO-SKU",
+                    "nombre": "Prenda de prueba",
+                    "cantidad": 1,
+                    "precio": 24990,
+                }
+            ],
+            metodo_pago="credito_girasol",
+            metodo_pago_pie="debito",
+            cliente_rut="12345678-9",
+            ultimos_4_digitos="1234",
+            codigo_autorizacion="AUTH-123",
+            numero_comprobante="VOUCHER-123",
+        )
+
+        with patch("server.ventas.registrar_venta", return_value={"id": 8}) as register:
+            server.create_sale(payload, {"id_usuario": 42})
+
+        self.assertEqual(register.call_args.kwargs["metodo_pago_pie"], "debito")
+        self.assertEqual(register.call_args.kwargs["ultimos_4_digitos"], "1234")
+
     def test_sale_logic_accepts_authenticated_user_without_legacy_employee_rut(self) -> None:
         with self.assertRaisesRegex(
             ValueError,
