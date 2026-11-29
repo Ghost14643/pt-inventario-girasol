@@ -1,6 +1,7 @@
 """Consultas de inventario sobre MariaDB."""
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from backend.db.conexion import conectar_mydb
@@ -579,27 +580,199 @@ def crear_prenda(*, nombre: str, marca: str | None, precio: int, stock: int,
         conn.close()
 
 
-def actualizar_costo_adquisicion(codigo_base: str, costo: int | float) -> dict[str, Any]:
-    codigo_base = codigo_base.strip()
-    if not codigo_base or costo < 0:
-        raise ValueError("El código y un costo no negativo son obligatorios")
-    conn = conectar_mydb()
-    if conn is None:
-        raise ConnectionError("No fue posible conectar con MariaDB")
+def actualizar_costo_adquisicion(
+    id_producto: int,
+    costo: int | float | Decimal,
+) -> dict[str, Any]:
+    if id_producto < 1:
+        raise ValueError("El producto no es válido")
+    try:
+        costo_decimal = Decimal(str(costo))
+    except InvalidOperation as exc:
+        raise ValueError("Ingresa un costo de adquisición válido") from exc
+    if not costo_decimal.is_finite() or costo_decimal < 0:
+        raise ValueError("El costo de adquisición debe ser un monto no negativo")
+    if costo_decimal.as_tuple().exponent < -2:
+        raise ValueError("El costo admite hasta dos decimales")
+
+    conn = _connection()
     cursor = conn.cursor(dictionary=True)
     try:
         asegurar_esquema_credito(cursor)
         conn.commit()
+        conn.start_transaction()
         cursor.execute(
-            "UPDATE producto SET costo_adquisicion = %s WHERE codigo_base = %s",
-            (costo, codigo_base),
+            "SELECT id_producto FROM producto WHERE id_producto = %s FOR UPDATE",
+            (id_producto,),
         )
-        if cursor.rowcount == 0:
-            cursor.execute("SELECT codigo_base FROM producto WHERE codigo_base = %s", (codigo_base,))
-            if cursor.fetchone() is None:
-                raise LookupError("Producto no encontrado")
+        if cursor.fetchone() is None:
+            raise LookupError("Producto no encontrado")
+        cursor.execute(
+            "UPDATE producto SET costo_adquisicion = %s WHERE id_producto = %s",
+            (costo_decimal, id_producto),
+        )
         conn.commit()
-        return {"codigo_base": codigo_base, "costo_adquisicion": float(costo)}
+        return {
+            "id_producto": id_producto,
+            "costo_adquisicion": float(costo_decimal),
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def _candidato_producto_factura(
+    cursor: Any,
+    item: dict[str, Any],
+) -> tuple[dict[str, Any] | None, bool]:
+    codigo_sku = str(item.get("sku") or "").strip()
+    codigo_proveedor = str(item.get("codigo_proveedor") or codigo_sku).strip()
+    codigo_base = str(item.get("codigo_base") or "").strip()
+    marca = str(item.get("marca") or "").strip()
+    talla = str(item.get("talla") or "").strip()
+    color = str(item.get("color") or "").strip()
+    consultas: list[tuple[str, str]] = []
+
+    if codigo_sku and codigo_sku.casefold() != codigo_proveedor.casefold():
+        consultas.append(("LOWER(TRIM(vp.sku)) = LOWER(%s)", codigo_sku))
+    if codigo_proveedor:
+        consultas.append(
+            (
+                "LOWER(COALESCE(NULLIF(TRIM(vp.codigo_proveedor), ''), TRIM(vp.sku))) = LOWER(%s)",
+                codigo_proveedor,
+            )
+        )
+    if codigo_sku and codigo_sku.casefold() == codigo_proveedor.casefold():
+        consultas.append(("LOWER(TRIM(vp.sku)) = LOWER(%s)", codigo_sku))
+    if codigo_base:
+        consultas.append(("LOWER(TRIM(p.codigo_base)) = LOWER(%s)", codigo_base))
+
+    conjuntos: list[set[int]] = []
+    productos: dict[int, dict[str, Any]] = {}
+    for codigo_sql, codigo in consultas:
+        cursor.execute(
+            f"""
+            SELECT DISTINCT p.id_producto, p.nombre, p.costo_adquisicion
+            FROM producto p
+            LEFT JOIN marca m ON m.id_marca = p.id_marca
+            LEFT JOIN variante_producto vp ON vp.id_producto = p.id_producto
+            WHERE {codigo_sql}
+              AND (%s = '' OR LOWER(TRIM(m.nombre)) = LOWER(%s))
+              AND (%s = '' OR LOWER(COALESCE(TRIM(vp.talla), '')) = LOWER(%s))
+              AND (%s = '' OR LOWER(COALESCE(TRIM(vp.color), '')) = LOWER(%s))
+            """,
+            (
+                codigo,
+                marca,
+                marca,
+                talla,
+                talla,
+                color,
+                color,
+            ),
+        )
+        rows = cursor.fetchall()
+        if rows:
+            ids = {int(row["id_producto"]) for row in rows}
+            conjuntos.append(ids)
+            for row in rows:
+                productos[int(row["id_producto"])] = row
+
+    if not conjuntos:
+        return None, False
+    ids_coincidentes = set.intersection(*conjuntos)
+    if len(ids_coincidentes) != 1:
+        return None, True
+    return productos[next(iter(ids_coincidentes))], False
+
+
+def completar_costos_desde_facturas_aprobadas(
+    facturas: list[dict[str, Any]],
+) -> dict[str, Any]:
+    conn = _connection()
+    cursor = conn.cursor(dictionary=True)
+    try:
+        asegurar_esquema_credito(cursor)
+        conn.commit()
+        conn.start_transaction()
+        cursor.execute(
+            "SELECT COUNT(*) AS pendientes FROM producto WHERE costo_adquisicion IS NULL"
+        )
+        pendientes_iniciales = int((cursor.fetchone() or {}).get("pendientes") or 0)
+
+        costos_por_producto: dict[int, tuple[Decimal, str, str]] = {}
+        productos_conflictivos: set[int] = set()
+        coincidencias_ambiguas = 0
+        for factura in facturas:
+            costos_en_factura: dict[int, set[Decimal]] = {}
+            nombres_en_factura: dict[int, str] = {}
+            factura_id = str(factura.get("id") or "")
+            for item in factura.get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    costo = Decimal(str(item.get("precio_costo")))
+                except (InvalidOperation, TypeError, ValueError):
+                    continue
+                if not costo.is_finite() or costo < 0:
+                    continue
+
+                producto, es_ambiguo = _candidato_producto_factura(cursor, item)
+                if es_ambiguo:
+                    coincidencias_ambiguas += 1
+                if producto is None:
+                    continue
+                id_producto = int(producto["id_producto"])
+                if producto.get("costo_adquisicion") is not None:
+                    continue
+                if id_producto in costos_por_producto or id_producto in productos_conflictivos:
+                    continue
+                costos_en_factura.setdefault(id_producto, set()).add(costo)
+                nombres_en_factura[id_producto] = str(producto.get("nombre") or "")
+
+            for id_producto, costos in costos_en_factura.items():
+                if len(costos) != 1:
+                    productos_conflictivos.add(id_producto)
+                    coincidencias_ambiguas += 1
+                    continue
+                costos_por_producto[id_producto] = (
+                    next(iter(costos)),
+                    nombres_en_factura[id_producto],
+                    factura_id,
+                )
+
+        actualizados = []
+        for id_producto, (costo, nombre, factura_id) in costos_por_producto.items():
+            cursor.execute(
+                """
+                UPDATE producto
+                SET costo_adquisicion = %s
+                WHERE id_producto = %s AND costo_adquisicion IS NULL
+                """,
+                (costo, id_producto),
+            )
+            if cursor.rowcount:
+                actualizados.append(
+                    {
+                        "id_producto": id_producto,
+                        "nombre": nombre,
+                        "costo_adquisicion": float(costo),
+                        "factura_id": factura_id,
+                    }
+                )
+
+        conn.commit()
+        return {
+            "facturas_revisadas": len(facturas),
+            "productos_actualizados": actualizados,
+            "pendientes_revision": max(
+                0, pendientes_iniciales - len(actualizados)
+            ),
+            "coincidencias_ambiguas": coincidencias_ambiguas,
+        }
     except Exception:
         conn.rollback()
         raise

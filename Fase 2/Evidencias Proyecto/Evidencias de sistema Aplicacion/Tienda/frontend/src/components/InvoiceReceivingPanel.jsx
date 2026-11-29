@@ -734,6 +734,7 @@ export function InvoiceReceivingPanel() {
                             disabled={!canEdit || Boolean(busy)}
                             onChange={(event) => changeItem(index, 'precio_costo', event.target.value)}
                           />
+                          <small>Usa el costo real de la factura; se necesita para Crédito Girasol.</small>
                         </label>
                         <label>
                           Precio de venta

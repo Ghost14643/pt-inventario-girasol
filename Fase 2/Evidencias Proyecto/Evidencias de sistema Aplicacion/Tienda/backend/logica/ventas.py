@@ -112,13 +112,14 @@ def registrar_venta(
     pie_credito=None,
     cuotas_credito=3,
     metodo_pago_pie="efectivo",
+    id_usuario=None,
 ):
     """Registra una venta usando el esquema MariaDB definido en los SQL de Docker."""
     if not productos:
         raise ValueError("La venta debe contener al menos un producto")
 
     rut_empleado = str(rut_empleado or "").strip()
-    if not rut_empleado:
+    if id_usuario is None and not rut_empleado:
         raise ValueError("La venta requiere un empleado autenticado")
 
     if metodo_pago not in {"efectivo", "debito", "credito", "credito_girasol", "transferencia", "otro"}:
@@ -214,7 +215,7 @@ def registrar_venta(
         items = []
         subtotal_calculado = 0
         costo_total = Decimal("0")
-        costo_configurado = True
+        productos_sin_costo = []
         for clave, cantidad in cantidades.items():
             row = productos_map.get(str(clave))
             if row is None:
@@ -228,7 +229,7 @@ def registrar_venta(
             total_item = cantidad * precio_unitario
             subtotal_calculado += total_item
             if row["costo_adquisicion"] is None:
-                costo_configurado = False
+                productos_sin_costo.append(f"{row['nombre']} ({row['sku']})")
             else:
                 costo_total += Decimal(str(row["costo_adquisicion"])) * cantidad
             items.append((int(row["id_producto"]), int(row["id_variante"]), row["nombre"], cantidad, precio_unitario, total_item))
@@ -246,15 +247,30 @@ def registrar_venta(
 
         monto_descuento = (subtotal_calculado * descuento + 50) // 100
 
-        empleado_rut = _rut_numero(rut_empleado)
-        mysql_cursor.execute("SELECT id_usuario FROM usuario WHERE rut_usuario = %s", (empleado_rut,))
+        if id_usuario is not None:
+            mysql_cursor.execute(
+                "SELECT id_usuario FROM usuario WHERE id_usuario = %s AND activo = 1",
+                (int(id_usuario),),
+            )
+        else:
+            empleado_rut = _rut_numero(rut_empleado)
+            mysql_cursor.execute(
+                "SELECT id_usuario FROM usuario WHERE rut_usuario = %s",
+                (empleado_rut,),
+            )
         empleado = mysql_cursor.fetchone()
         if empleado is None:
+            if id_usuario is not None:
+                raise ValueError("El usuario de la sesión no existe o está inactivo")
             raise ValueError(f"El empleado {rut_empleado} no existe")
 
         if metodo_pago == "credito_girasol":
-            if not costo_configurado:
-                raise ValueError("Configura el costo de adquisición de todos los productos antes de vender a crédito")
+            if productos_sin_costo:
+                raise ValueError(
+                    "Falta el costo de adquisición real para: "
+                    f"{', '.join(productos_sin_costo)}. "
+                    "Pide a administración ingresarlo desde Inventario antes de vender a crédito."
+                )
             raw_rut = str(cliente_rut or "").strip().replace(".", "")
             if not raw_rut:
                 raise ValueError("Selecciona una clienta para usar Crédito Girasol")

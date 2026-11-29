@@ -55,6 +55,12 @@ export const inventoryService = {
     api.patch(`/inventory/${id}/status`, { activo }).then((r) => r.data),
   updateName: (id, nombre) =>
     api.patch(`/inventory/${id}/name`, { nombre }).then((r) => r.data),
+  updateCost: (id, costo_adquisicion) =>
+    api
+      .patch(`/inventory/${id}/cost`, { costo_adquisicion })
+      .then((r) => r.data),
+  reconcileCostsFromInvoices: () =>
+    api.post("/inventory/costs/reconcile").then((r) => r.data),
   summary: (stockLowMax = 5) =>
     api
       .get("/inventory/summary", { params: { stock_bajo_maximo: stockLowMax } })

@@ -134,7 +134,7 @@ def registrar_venta(
         productos: list[dict[str, Any]] = []
         subtotal = Decimal("0")
         costo_total = Decimal("0")
-        costo_configurado = True
+        productos_sin_costo = []
 
         for item in items_normalizados:
             cursor.execute(
@@ -142,6 +142,7 @@ def registrar_venta(
                 SELECT
                     vp.id_variante,
                     vp.stock_actual,
+                    vp.sku,
                     p.nombre,
                     p.precio_venta,
                     p.costo_adquisicion
@@ -174,7 +175,9 @@ def registrar_venta(
             subtotal_linea = _decimal(precio_unitario * cantidad)
             subtotal += subtotal_linea
             if producto["costo_adquisicion"] is None:
-                costo_configurado = False
+                productos_sin_costo.append(
+                    f"{producto['nombre']} ({producto['sku']})"
+                )
             else:
                 costo_total += _decimal(producto["costo_adquisicion"]) * cantidad
 
@@ -192,8 +195,12 @@ def registrar_venta(
         if es_credito_girasol:
             if rut_cliente is None:
                 raise ValueError("Crédito Girasol requiere una clienta")
-            if not costo_configurado:
-                raise ValueError("Configura el costo de adquisición de todos los productos antes de vender a crédito")
+            if productos_sin_costo:
+                raise ValueError(
+                    "Falta el costo de adquisición real para: "
+                    f"{', '.join(productos_sin_costo)}. "
+                    "Pide a administración ingresarlo desde Inventario antes de vender a crédito."
+                )
 
         cursor.execute(
             """

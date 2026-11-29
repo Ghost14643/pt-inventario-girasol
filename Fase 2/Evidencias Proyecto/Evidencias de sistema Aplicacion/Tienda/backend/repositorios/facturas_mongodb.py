@@ -306,6 +306,18 @@ def listar_pendientes() -> list[dict[str, Any]]:
     return [_publicar(documento) for documento in documentos]
 
 
+def listar_aprobadas_con_items() -> list[dict[str, Any]]:
+    facturas, _ = _recursos()
+    documentos = facturas.find(
+        {"estado": ESTADO_APROBADA},
+        {"items": 1},
+    ).sort([("fecha_aprobacion", -1), ("_id", -1)])
+    return [
+        {"id": str(documento["_id"]), "items": documento.get("items", [])}
+        for documento in documentos
+    ]
+
+
 def obtener_factura(factura_id: str) -> dict[str, Any] | None:
     object_id = _object_id(factura_id)
     if object_id is None:

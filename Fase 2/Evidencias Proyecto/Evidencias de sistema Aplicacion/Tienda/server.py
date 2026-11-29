@@ -123,6 +123,10 @@ class InventoryNameRequest(BaseModel):
     nombre: str = Field(min_length=1, max_length=100)
 
 
+class InventoryCostRequest(BaseModel):
+    costo_adquisicion: Decimal = Field(ge=0, max_digits=10, decimal_places=2)
+
+
 class InventoryReceivingItem(BaseModel):
     tipo: Literal["existente", "nueva"]
     cantidad: int = Field(strict=True, gt=0, le=10_000)
@@ -156,7 +160,6 @@ class SaleRequest(BaseModel):
     productos: list[SaleItem]
     descuento_total: int = Field(default=0, ge=0, le=100)
     metodo_pago: Literal["efectivo", "debito", "credito", "credito_girasol", "transferencia", "otro"] = "efectivo"
-    rut_empleado: str
     cliente_rut: str | None = None
     metodo_pago_pie: Literal["efectivo", "debito"] = "efectivo"
     ultimos_4_digitos: str | None = Field(default=None, pattern=r"^[0-9]{4}$")
@@ -494,6 +497,48 @@ def update_inventory_name(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@app.patch("/inventory/{id_producto}/cost")
+def update_inventory_cost(
+    id_producto: int,
+    data: InventoryCostRequest,
+    _: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    try:
+        return inventario.actualizar_costo_adquisicion(
+            id_producto,
+            data.costo_adquisicion,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/inventory/costs/reconcile")
+def reconcile_inventory_costs(
+    _: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    try:
+        approved_invoices = facturas_mongodb.listar_aprobadas_con_items()
+        return inventario.completar_costos_desde_facturas_aprobadas(
+            approved_invoices
+        )
+    except PyMongoError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="No fue posible consultar las facturas aprobadas",
+        ) from exc
+    except ConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except MySQLError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="No fue posible completar los costos desde el inventario",
+        ) from exc
+
+
 @app.get("/brands")
 def list_brands() -> list[dict[str, Any]]:
     return marcas.obtener_marcas()
@@ -663,14 +708,16 @@ def credit_reports(_: dict[str, Any] = Depends(require_admin)) -> dict[str, floa
 
 
 @app.post("/sales")
-def create_sale(data: SaleRequest) -> dict[str, Any]:
+def create_sale(
+    data: SaleRequest,
+    session: dict[str, Any] = Depends(require_session),
+) -> dict[str, Any]:
     try:
         sale_result = ventas.registrar_venta(
             subtotal=data.subtotal,
             productos=[item.model_dump() for item in data.productos],
             descuento_total=data.descuento_total,
             metodo_pago=data.metodo_pago,
-            rut_empleado=data.rut_empleado,
             cliente_rut=data.cliente_rut,
             metodo_pago_pie=data.metodo_pago_pie,
             ultimos_4_digitos=data.ultimos_4_digitos,
@@ -680,6 +727,7 @@ def create_sale(data: SaleRequest) -> dict[str, Any]:
             marca_tarjeta=data.marca_tarjeta,
             pie_credito=data.pie_credito,
             cuotas_credito=data.cuotas_credito,
+            id_usuario=int(session["id_usuario"]),
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

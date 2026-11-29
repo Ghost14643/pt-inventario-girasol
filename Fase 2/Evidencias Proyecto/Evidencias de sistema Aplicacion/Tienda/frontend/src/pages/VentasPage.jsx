@@ -154,7 +154,6 @@ export function VentasPage({ session, ...props }) {
         productos: items,
         descuento_total: 0,
         metodo_pago: method,
-        rut_empleado: session.rut || "sistema",
         cliente_rut: selectedClient?.rut || null,
         ...(isCardPayment && {
           ultimos_4_digitos: cardPayment.ultimos_4_digitos,
