@@ -544,6 +544,52 @@ class ApplyApprovedInvoiceTests(unittest.TestCase):
         )
         self.assertEqual(connection.stock[8], 2)
 
+    def test_each_invoice_line_uses_its_own_base_code(self) -> None:
+        connection = FakeConnection()
+        connection.new_products[4] = {
+            "id_marca": 2,
+            "codigo_base": "JEA-001",
+            "nombre": "Jeans clásico",
+        }
+        connection.brands["urbana"] = 2
+        connection.next_product_id = 5
+
+        with patch(
+            "backend.repositorios.ingresos_mercaderia.conectar_mariadb",
+            return_value=connection,
+        ):
+            aplicar_factura_aprobada(
+                "m" * 24,
+                [
+                    {
+                        "sku": "",
+                        "codigo_proveedor": "3101",
+                        "codigo_base": "POL-001",
+                        "grupo_producto": "poleron-grupo",
+                        "nombre": "Poleron con capucha",
+                        "marca": "Girasol",
+                        "cantidad": 2,
+                        "precio_venta": 2000,
+                    },
+                    {
+                        "sku": "",
+                        "codigo_proveedor": "3102",
+                        "codigo_base": "JEA-001",
+                        "grupo_producto": "jeans-grupo",
+                        "nombre": "Jeans clásico",
+                        "marca": "Urbana",
+                        "cantidad": 1,
+                        "precio_venta": 2500,
+                    },
+                ],
+                5,
+            )
+
+        self.assertEqual(connection.new_products[5]["codigo_base"], "POL-001")
+        self.assertEqual(connection.new_products[5]["id_marca"], 1)
+        self.assertEqual(connection.variants[8]["id_producto"], 5)
+        self.assertEqual(connection.variants[9]["id_producto"], 4)
+
     def test_invoice_code_base_reuses_product_without_variants(self) -> None:
         connection = FakeConnection()
         connection.new_products[4] = {

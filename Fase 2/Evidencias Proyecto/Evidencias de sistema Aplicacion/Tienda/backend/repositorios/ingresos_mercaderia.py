@@ -246,6 +246,7 @@ def aplicar_factura_aprobada(
             cantidad = cantidades[sku]
             datos = datos_producto[sku]
             grupo = datos["grupo_producto"]
+            codigo_base = datos["codigo_base"] or ""
             codigo_proveedor = datos["codigo_proveedor"] or sku
             talla = datos["talla"] or ""
             color = datos["color"] or ""
