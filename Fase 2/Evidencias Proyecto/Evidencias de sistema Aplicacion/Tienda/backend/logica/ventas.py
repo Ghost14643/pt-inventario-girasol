@@ -102,7 +102,7 @@ def registrar_venta(
     productos,
     descuento_total,
     metodo_pago,
-    rut_empleado,
+    rut_empleado=None,
     cliente_rut=None,
     ultimos_4_digitos=None,
     codigo_autorizacion=None,
