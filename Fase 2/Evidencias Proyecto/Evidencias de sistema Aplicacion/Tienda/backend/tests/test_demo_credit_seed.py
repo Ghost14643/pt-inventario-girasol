@@ -2,14 +2,33 @@ from __future__ import annotations
 
 import unittest
 from decimal import Decimal
+from unittest.mock import patch
 
-from backend.seed_demo_credit_sales import _elegir_producto, _rut_dv
+from backend.seed_demo_credit_sales import (
+    _elegir_producto,
+    _leer_clientas_autorizadas,
+    _rut_dv,
+)
 
 
 class DemoCreditSeedTests(unittest.TestCase):
-    def test_demo_ruts_have_valid_check_digits(self) -> None:
+    def test_rut_check_digit_matches(self) -> None:
         self.assertEqual(_rut_dv(10_999_999), "7")
         self.assertEqual(_rut_dv(11_000_001), "4")
+
+    def test_reads_authorized_clients_without_accepting_invalid_rut(self) -> None:
+        ruts = [12_345_678, 22_345_678, 32_345_678, 42_345_678]
+        inputs = []
+        for index, rut in enumerate(ruts, start=1):
+            inputs.extend((f"{rut}-{_rut_dv(rut)}", f"DEMO CLIENTA {index}"))
+
+        with patch("builtins.input", side_effect=inputs):
+            clients = _leer_clientas_autorizadas()
+
+        self.assertEqual([client["rut"] for client in clients], ruts)
+        with patch("builtins.input", side_effect=["12345678-0"]):
+            with self.assertRaisesRegex(ValueError, "dígito verificador"):
+                _leer_clientas_autorizadas()
 
     def test_chooses_in_stock_product_within_credit_limit(self) -> None:
         products = [

@@ -232,6 +232,9 @@ export function ClientesPage(props) {
                             >
                               {x.estado_nombre || "Pendiente"}
                             </span>
+                            {Number(x.es_demo) === 1 && (
+                              <span className="status-pill low">DEMO</span>
+                            )}
                           </td>
                           <td>
                             <button
@@ -497,6 +500,9 @@ function CreditDetail({ data, loading, error }) {
         <div>
           <h3>Compra #{data.id_venta}</h3>
           <span>Realizada el {date(data.fecha_venta)}</span>
+          {Number(data.es_demo) === 1 && (
+            <span className="status-pill low">Registro ficticio de demostración</span>
+          )}
         </div>
         <strong>{completedCount} de {installments.length} cuotas pagadas</strong>
       </div>

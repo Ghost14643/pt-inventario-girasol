@@ -188,6 +188,8 @@ def obtener_hoja_credito(rut: str | int) -> list[dict[str, Any]]:
         cursor.execute("SHOW TABLES LIKE 'credito'")
         if cursor.fetchone() is None:
             return []
+        asegurar_esquema_credito(cursor)
+        conn.commit()
         cursor.execute(
             """
             SELECT
@@ -201,10 +203,12 @@ def obtener_hoja_credito(rut: str | int) -> list[dict[str, Any]]:
                 COALESCE(SUM(q.monto_cuota), 0) AS saldo_original,
                 COALESCE(SUM(GREATEST(q.monto_cuota - COALESCE(p.pagado, 0), 0)), 0) AS saldo_pendiente,
                 SUM(CASE WHEN q.monto_cuota > COALESCE(p.pagado, 0) THEN 1 ELSE 0 END) AS cuotas_por_pagar,
-                MIN(CASE WHEN q.monto_cuota > COALESCE(p.pagado, 0) THEN q.fecha_vencimiento END) AS proximo_vencimiento
+                MIN(CASE WHEN q.monto_cuota > COALESCE(p.pagado, 0) THEN q.fecha_vencimiento END) AS proximo_vencimiento,
+                MAX(CASE WHEN ds.estado = 'completado' THEN 1 ELSE 0 END) AS es_demo
             FROM credito c
             JOIN estado_credito e ON e.id_estado_credito = c.id_estado_credito
             JOIN venta v ON v.id_venta = c.id_venta
+            LEFT JOIN demo_credit_seed ds ON ds.id_venta = c.id_venta
             LEFT JOIN cuota_credito q ON q.id_credito = c.id_credito
             LEFT JOIN (
                 SELECT id_cuota_credito, SUM(monto) AS pagado
@@ -228,6 +232,8 @@ def obtener_detalle_credito(rut: str | int, id_credito: int) -> dict[str, Any]:
     conn = _connection()
     cursor = conn.cursor(dictionary=True)
     try:
+        asegurar_esquema_credito(cursor)
+        conn.commit()
         cursor.execute(
             """
             SELECT
@@ -236,9 +242,11 @@ def obtener_detalle_credito(rut: str | int, id_credito: int) -> dict[str, Any]:
                 c.cantidad_cuotas,
                 c.pie,
                 v.fecha AS fecha_venta,
-                v.total AS total_venta
+                v.total AS total_venta,
+                CASE WHEN ds.estado = 'completado' THEN 1 ELSE 0 END AS es_demo
             FROM credito c
             JOIN venta v ON v.id_venta = c.id_venta
+            LEFT JOIN demo_credit_seed ds ON ds.id_venta = c.id_venta
             WHERE c.id_credito = %s AND v.rut_cliente = %s
             """,
             (id_credito, number),

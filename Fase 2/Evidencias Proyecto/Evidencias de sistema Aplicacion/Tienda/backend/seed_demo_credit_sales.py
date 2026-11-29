@@ -9,9 +9,7 @@ from backend.db.mariadb import conectar_mariadb
 from backend.logica.credito import asegurar_esquema_credito, perfil_clienta
 from backend.logica.ventas import registrar_venta
 
-DEMO_MARKER = "DEMO_CREDIT_SEED_V1"
-RUT_ANTIGUA = 10_999_999
-RUT_NUEVA = 11_000_001
+NUMERO_CLIENTAS_DEMO = 4
 
 
 def _rut_dv(rut: int) -> str:
@@ -26,6 +24,35 @@ def _rut_dv(rut: int) -> str:
 
 def _redondear_arriba(value: Decimal) -> int:
     return int(value.to_integral_value(rounding=ROUND_CEILING))
+
+
+def _leer_clientas_autorizadas() -> list[dict[str, Any]]:
+    print(
+        "Ingresa los cuatro RUT y nombres exactos autorizados para la demostración. "
+        "No se cambiarán sus datos personales ni sus topes."
+    )
+    clients = []
+    seen_ruts = set()
+    for index in range(1, NUMERO_CLIENTAS_DEMO + 1):
+        rut_value = input(f"RUT de clienta {index} (ejemplo 12345678-9): ").strip()
+        normalized_rut = rut_value.replace(".", "")
+        if "-" not in normalized_rut:
+            raise ValueError("Ingresa el RUT con dígito verificador, por ejemplo 12345678-9")
+        number_value, dv = normalized_rut.rsplit("-", 1)
+        if not number_value.isdigit() or len(dv) != 1:
+            raise ValueError("El RUT ingresado no tiene un formato válido")
+        rut = int(number_value)
+        expected_dv = _rut_dv(rut)
+        if dv.upper() != expected_dv:
+            raise ValueError(f"El dígito verificador del RUT {rut_value} no es válido")
+        if rut in seen_ruts:
+            raise ValueError("No ingreses el mismo RUT más de una vez")
+        name = input(f"Nombre exacto registrado para RUT {rut_value}: ").strip()
+        if not name:
+            raise ValueError("El nombre de la clienta no puede estar vacío")
+        clients.append({"rut": rut, "dv": expected_dv, "nombre": name})
+        seen_ruts.add(rut)
+    return clients
 
 
 def _elegir_producto(
@@ -56,22 +83,9 @@ def _elegir_producto(
 
 
 def _crear_o_validar_clientas() -> tuple[list[dict[str, Any]], str, list[dict[str, Any]]]:
+    clients = _leer_clientas_autorizadas()
     connection = conectar_mariadb()
     cursor = connection.cursor(dictionary=True)
-    clients = [
-        {
-            "rut": RUT_ANTIGUA,
-            "dv": _rut_dv(RUT_ANTIGUA),
-            "nombre": "CLIENTA DEMO ANTIGUA",
-            "tope": 500_000,
-        },
-        {
-            "rut": RUT_NUEVA,
-            "dv": _rut_dv(RUT_NUEVA),
-            "nombre": "CLIENTA DEMO NUEVA",
-            "tope": 100_000,
-        },
-    ]
     try:
         asegurar_esquema_credito(cursor)
         cursor.execute(
@@ -103,7 +117,7 @@ def _crear_o_validar_clientas() -> tuple[list[dict[str, Any]], str, list[dict[st
         for client in clients:
             cursor.execute(
                 """
-                SELECT nombre, descripcion
+                SELECT nombre, dvrut_cliente, activo
                 FROM cliente
                 WHERE rut_cliente = %s
                 """,
@@ -111,40 +125,35 @@ def _crear_o_validar_clientas() -> tuple[list[dict[str, Any]], str, list[dict[st
             )
             existing = cursor.fetchone()
             if existing is None:
-                cursor.execute(
-                    """
-                    INSERT INTO cliente (
-                        rut_cliente, dvrut_cliente, nombre, descripcion,
-                        tope_credito, activo
-                    )
-                    VALUES (%s, %s, %s, %s, %s, 1)
-                    """,
-                    (
-                        client["rut"],
-                        client["dv"],
-                        client["nombre"],
-                        f"Datos ficticios de demostración. {DEMO_MARKER}",
-                        client["tope"],
-                    ),
+                raise RuntimeError(
+                    f"No existe la clienta autorizada con RUT {client['rut']}-{client['dv']}"
                 )
-            elif (
-                existing["nombre"] != client["nombre"]
-                or DEMO_MARKER not in str(existing.get("descripcion") or "")
+            if (
+                str(existing["nombre"]).strip().casefold()
+                != client["nombre"].casefold()
+                or str(existing["dvrut_cliente"]).strip().upper() != client["dv"]
+                or not int(existing["activo"] or 0)
             ):
                 raise RuntimeError(
-                    f"El RUT reservado para {client['nombre']} ya pertenece a otro registro"
-                )
-            else:
-                cursor.execute(
-                    "UPDATE cliente SET tope_credito = %s WHERE rut_cliente = %s",
-                    (client["tope"], client["rut"]),
+                    f"El registro de RUT {client['rut']}-{client['dv']} no coincide "
+                    "con la clienta autorizada o está inactivo; no se modificó"
                 )
 
             cursor.execute(
-                "SELECT COUNT(*) AS total FROM credito cr JOIN venta v ON v.id_venta = cr.id_venta WHERE v.rut_cliente = %s",
+                "SELECT estado, id_venta FROM demo_credit_seed WHERE rut_cliente = %s",
                 (client["rut"],),
             )
-            client["ya_tiene_venta_demo"] = int(cursor.fetchone()["total"]) > 0
+            demo_record = cursor.fetchone()
+            client["ya_tiene_venta_demo"] = (
+                demo_record is not None
+                and demo_record["estado"] == "completado"
+                and demo_record["id_venta"] is not None
+            )
+            if demo_record is not None and not client["ya_tiene_venta_demo"]:
+                raise RuntimeError(
+                    f"El seed de {client['nombre']} quedó pendiente de revisión; "
+                    "no se creará otra venta para evitar duplicados"
+                )
 
         connection.commit()
         employee_rut = f"{employee['rut_usuario']}-{employee['dvrut_usuario']}"
@@ -157,20 +166,63 @@ def _crear_o_validar_clientas() -> tuple[list[dict[str, Any]], str, list[dict[st
         connection.close()
 
 
+def _marcar_venta_demo(rut_cliente: int, id_venta: int | None = None) -> None:
+    connection = conectar_mariadb()
+    cursor = connection.cursor()
+    try:
+        if id_venta is None:
+            cursor.execute(
+                """
+                INSERT INTO demo_credit_seed (rut_cliente, estado)
+                VALUES (%s, 'pendiente')
+                """,
+                (rut_cliente,),
+            )
+        else:
+            cursor.execute(
+                """
+                UPDATE demo_credit_seed
+                SET id_venta = %s, estado = 'completado'
+                WHERE rut_cliente = %s AND estado = 'pendiente'
+                """,
+                (id_venta, rut_cliente),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError(
+                    f"No se pudo completar el registro demo de la clienta RUT {rut_cliente}"
+                )
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        cursor.close()
+        connection.close()
+
+
 def crear_ventas_demo() -> None:
     clients, employee_rut, products = _crear_o_validar_clientas()
     stock_reservado: dict[int, int] = {}
+    sales = []
     for client in clients:
         if client["ya_tiene_venta_demo"]:
-            print(f"Se conserva la hoja demo existente: {client['nombre']}")
+            print(f"Se conserva la venta demo existente: {client['nombre']}")
             continue
 
         profile = perfil_clienta(client["rut"])
+        if profile["bloqueada"]:
+            raise RuntimeError(
+                f"{client['nombre']} tiene cuotas vencidas; no se generará una venta demo"
+            )
         product, subtotal, pie = _elegir_producto(
             products,
             int(profile["credito_disponible"]),
             stock_reservado,
         )
+        sales.append((client, product, subtotal, pie))
+
+    for client, product, subtotal, pie in sales:
+        _marcar_venta_demo(client["rut"])
         sale = registrar_venta(
             subtotal=subtotal,
             productos=[{"sku": product["sku"], "cantidad": 1}],
@@ -181,6 +233,7 @@ def crear_ventas_demo() -> None:
             pie_credito=pie,
             cuotas_credito=3,
         )
+        _marcar_venta_demo(client["rut"], sale["id"])
         credit = sale.get("credito", {})
         print(
             f"Venta demo {sale['id']} para {client['nombre']}: "
@@ -191,7 +244,10 @@ def crear_ventas_demo() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Crea dos ventas de crédito ficticias en la base de demostración."
+        description=(
+            "Crea ventas de crédito ficticias para cuatro clientas autorizadas "
+            "de la base de demostración. Los RUT y nombres se solicitan al ejecutar."
+        )
     )
     parser.add_argument(
         "--confirm-demo-database",

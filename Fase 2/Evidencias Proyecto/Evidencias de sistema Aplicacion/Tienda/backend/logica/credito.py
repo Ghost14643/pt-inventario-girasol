@@ -113,6 +113,22 @@ def asegurar_esquema_credito(cursor) -> None:
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         """
     )
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS demo_credit_seed (
+            rut_cliente INT NOT NULL,
+            id_venta INT NULL,
+            estado VARCHAR(20) NOT NULL,
+            creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (rut_cliente),
+            UNIQUE KEY uq_demo_credit_seed_venta (id_venta),
+            CONSTRAINT fk_demo_credit_seed_cliente
+                FOREIGN KEY (rut_cliente) REFERENCES cliente (rut_cliente),
+            CONSTRAINT fk_demo_credit_seed_venta
+                FOREIGN KEY (id_venta) REFERENCES venta (id_venta)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """
+    )
     for status in ("Vigente", "Pagado"):
         cursor.execute("INSERT IGNORE INTO estado_credito (estado) VALUES (%s)", (status,))
 
