@@ -309,9 +309,9 @@ El frontend estará disponible en modo desarrollo con hot-reload.
 - **Backend**: `http://127.0.0.1:8000/` (endpoints REST)
 - **API Docs**: `http://127.0.0.1:8000/docs` (Swagger interactivo)
 
-### Aplicación completa en Docker (desarrollo)
+### Aplicación completa en Docker
 
-Con Docker Desktop disponible, configura `DB_PASSWORD` y `MARIADB_ROOT_PASSWORD` en `.env` y levanta los servicios:
+Configura `DB_PASSWORD`, `MARIADB_ROOT_PASSWORD` y, al desplegar en otro host, `VITE_API_BASE_URL` en `.env`. Levanta los servicios:
 
 ```powershell
 docker compose up -d --build
@@ -319,7 +319,9 @@ docker compose ps
 docker compose logs -f dev
 ```
 
-Los servicios `frontend` y `dev` montan el código del workspace y recargan sus cambios al guardar. La interfaz queda en `http://localhost:5174` y el frontend apunta por defecto a `http://localhost:8765`. Al desplegar en otro host, define `VITE_API_BASE_URL` en el `.env` con la dirección pública de la API y recrea el servicio `frontend`. MariaDB y MongoDB se levantan en Compose y conservan sus datos en volúmenes. Para comprobar que el backend del contenedor compila:
+El contenedor `frontend` construye la aplicación con Vite y sirve los archivos estáticos con Nginx en `http://localhost:5174`; no expone el servidor de desarrollo de Vite. La URL de la API se incorpora durante la compilación mediante `VITE_API_BASE_URL` (por defecto `http://localhost:8765`). El backend queda en el puerto `8765`; MariaDB solo publica `3307` en `127.0.0.1` para administración local o mediante un túnel SSH. MariaDB y MongoDB conservan sus datos en volúmenes. Los cambios de código requieren reconstruir el servicio correspondiente. Para desarrollo local del frontend, desde `frontend` configura `$env:VITE_API_BASE_URL = "http://127.0.0.1:8765"` en PowerShell y ejecuta `npm run dev`.
+
+Para comprobar que el backend del contenedor compila:
 
 ```powershell
 docker compose exec dev python -m py_compile server.py backend/logica/ventas.py backend/logica/arqueo.py
@@ -331,7 +333,15 @@ docker compose exec dev python -m py_compile server.py backend/logica/ventas.py 
 
 En **Ingreso de mercadería → Escanear factura** se puede cargar un XML DTE, PDF o imagen (JPG, PNG o WEBP, hasta 15 MB), revisar y editar sus líneas, asignar el SKU de Girasol y el precio de venta, y aprobar el ingreso. Se intenta primero interpretar el XML del DTE; en PDF se extrae el texto embebido y, si no se detectan líneas, se usa Tesseract en español. Las imágenes se procesan con Tesseract. El OCR funciona dentro del backend local de Docker y no usa servicios externos. La extracción solo propone líneas y la empleada debe revisarlas antes de aprobar.
 
-El costo unitario se toma del DTE o del OCR cuando se detecta; el precio de venta lo define la empleada. La pantalla permite calcularlo aplicando un margen porcentual a las líneas con costo, y sigue permitiendo corregir el resultado línea por línea. Al aprobar, stock, costo de adquisición, precio de venta y movimientos de entrada se actualizan en una transacción SQL. La aprobación es idempotente para evitar duplicar el stock al reintentar una factura.
+El costo unitario se toma del DTE o del OCR cuando se detecta; el precio de venta lo define la empleada. La pantalla permite calcularlo aplicando un margen porcentual a las líneas con costo, y sigue permitiendo corregir el resultado línea por línea. Al aprobar, stock, costo de adquisición, precio de venta y movimientos de entrada se actualizan en una transacción SQL. La aprobación es idempotente para evitar duplicar el stock al reintentar una factura. Además, el sistema compara el SHA-256 del archivo y, cuando se ingresa el RUT emisor, tipo DTE y folio, bloquea el mismo documento fiscal aunque se suba como otro archivo. El XML intenta completar esos datos automáticamente; para PDF/imagen se ingresan manualmente antes de aprobar. En Inventario, una persona administradora puede completar costos faltantes desde facturas ya aprobadas: se usa la última factura aprobada que coincida de forma segura, sin modificar costos existentes, stock ni ventas. Los productos sin coincidencia única quedan pendientes para revisión; no se infiere el costo desde el precio de venta.
+
+Antes de habilitar nuevas cargas después de actualizar, reindexa las facturas que ya están guardadas. Escribe el nombre exacto de la base MongoDB configurada en `.env`:
+
+```bash
+sudo docker compose exec dev python -m backend.reindex_facturas --confirm-mongo-database girasol
+```
+
+El comando informa las facturas con identificadores duplicados para revisión manual; no elimina ni combina documentos existentes.
 
 Endpoints (requieren una sesión iniciada):
 
@@ -340,8 +350,21 @@ Endpoints (requieren una sesión iniciada):
 - `GET /api/facturas/{id}/archivo` permite revisar el documento adjunto.
 - `PUT /api/facturas/{id}` guarda las líneas revisadas, con `{ "items": [{ "sku": "CAM-001", "nombre": "Camiseta básica", "cantidad": 4 }] }`.
 - `PUT /api/facturas/{id}/aprobar` aplica el ingreso al inventario.
+- `POST /inventory/costs/reconcile` completa costos faltantes desde facturas aprobadas y requiere una sesión de administración.
 
 Para disponer de Tesseract y el paquete de idioma español en la API local, reconstruye el contenedor con `docker compose up -d --build dev`. MongoDB usa la URI `MONGO_URI` (en Compose apunta al servicio `mongodb`) y la base `MONGO_DATABASE`; sus archivos se conservan en el volumen `mongodb_data`.
+
+### Crédito Girasol y datos de demostración
+
+Los abonos de Crédito Girasol permiten elegir tarjeta de crédito (opción predeterminada), débito, transferencia o efectivo. Se incluyen en el arqueo bajo el medio realmente seleccionado, sin aumentar el total de ventas; el saldo financiado original se muestra por separado. Los abonos antiguos sin medio registrado se agrupan en “Otros” y no se suponen efectivo.
+
+La clasificación operativa se calcula por RUT: menor a 11.000.000 se muestra como **Antigua**, con tope de $500.000 CLP; desde 11.000.000 se muestra como **Nueva**, con máximo de $100.000 CLP. El nivel de crédito sigue determinando pie y cuotas: una clienta nueva sin historial comienza con el nivel Inicial ($50.000 de cupo vigente, pie mínimo de 40% y hasta 3 cuotas). Estos RUT son un criterio acordado para la demo, no un registro verificable de antigüedad.
+
+Para poblar una base que confirmes que es exclusivamente de demostración, el script solicita interactivamente los RUT y nombres exactos de las cuatro clientas autorizadas. Verifica los datos existentes y no cambia sus nombres ni topes de crédito. Cada venta utiliza una variante activa con stock y costo configurado, descuenta una unidad y genera cuotas pendientes; queda identificada como `DEMO` en la hoja de crédito. El comando requiere escribir el nombre exacto de `DB_DATABASE`; no lo ejecutes sobre una base real:
+
+```bash
+sudo docker compose exec dev python -m backend.seed_demo_credit_sales --confirm-demo-database tienda_online
+```
 
 ---
 

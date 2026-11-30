@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import logging
 import os
 import sys
 import html
@@ -51,6 +52,7 @@ TAURI_DEV_ORIGIN = os.getenv("TAURI_DEV_ORIGIN", "http://localhost:1420")
 REACT_DEV_ORIGIN = os.getenv("REACT_DEV_ORIGIN", "http://localhost:5173")
 
 app = FastAPI(title="Tienda Local API", version="0.1.0")
+_logger = logging.getLogger(__name__)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -117,6 +119,14 @@ class InventoryStatusRequest(BaseModel):
     activo: bool
 
 
+class InventoryNameRequest(BaseModel):
+    nombre: str = Field(min_length=1, max_length=100)
+
+
+class InventoryCostRequest(BaseModel):
+    costo_adquisicion: Decimal = Field(ge=0, max_digits=10, decimal_places=2)
+
+
 class InventoryReceivingItem(BaseModel):
     tipo: Literal["existente", "nueva"]
     cantidad: int = Field(strict=True, gt=0, le=10_000)
@@ -150,7 +160,6 @@ class SaleRequest(BaseModel):
     productos: list[SaleItem]
     descuento_total: int = Field(default=0, ge=0, le=100)
     metodo_pago: Literal["efectivo", "debito", "credito", "credito_girasol", "transferencia", "otro"] = "efectivo"
-    rut_empleado: str
     cliente_rut: str | None = None
     metodo_pago_pie: Literal["efectivo", "debito"] = "efectivo"
     ultimos_4_digitos: str | None = Field(default=None, pattern=r"^[0-9]{4}$")
@@ -165,6 +174,9 @@ class SaleRequest(BaseModel):
 
 class CreditPaymentRequest(BaseModel):
     monto: Decimal = Field(gt=0)
+    metodo_pago: Literal[
+        "efectivo", "debito", "credito", "transferencia", "otro"
+    ] = "credito"
 
 
 class CreditEstimateItem(BaseModel):
@@ -209,7 +221,12 @@ class BrandCreateRequest(BaseModel):
 class InvoiceLineItem(BaseModel):
     sku: str = Field(default="", max_length=50)
     codigo_proveedor: str = Field(default="", max_length=50)
+    codigo_base: str = Field(default="", max_length=50)
     nombre: str = Field(default="", max_length=100)
+    marca: str = Field(default="", max_length=50)
+    grupo_producto: str = Field(default="", max_length=50)
+    talla: str = Field(default="", max_length=10)
+    color: str = Field(default="", max_length=30)
     cantidad: int = Field(gt=0)
     precio_costo: float | None = Field(default=None, ge=0)
     precio_venta: float | None = Field(default=None, ge=0)
@@ -217,6 +234,9 @@ class InvoiceLineItem(BaseModel):
 
 class InvoiceItemsUpdate(BaseModel):
     items: list[InvoiceLineItem] = Field(max_length=100)
+    rut_emisor: str = Field(default="", max_length=15)
+    tipo_dte: str = Field(default="", max_length=3)
+    folio: str = Field(default="", max_length=20)
 
 
 class InvoiceReviewResponse(BaseModel):
@@ -227,9 +247,13 @@ class InvoiceReviewResponse(BaseModel):
         "PENDIENTE_APROBACION",
         "EN_PROCESO_APROBACION",
         "APROBADA",
+        "ELIMINANDO",
     ]
     estado_ocr: str
     items: list[InvoiceLineItem]
+    rut_emisor: str | None = None
+    tipo_dte: int | None = None
+    folio: str | None = None
     fecha_creacion: str
     fecha_actualizacion: str
     aprobada_por: int | None = None
@@ -460,6 +484,64 @@ def update_inventory_status(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@app.patch("/inventory/{id_producto}/name")
+def update_inventory_name(
+    id_producto: int,
+    data: InventoryNameRequest,
+    _: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    try:
+        return inventario.actualizar_nombre_producto(id_producto, data.nombre)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.patch("/inventory/{id_producto}/cost")
+def update_inventory_cost(
+    id_producto: int,
+    data: InventoryCostRequest,
+    _: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    try:
+        return inventario.actualizar_costo_adquisicion(
+            id_producto,
+            data.costo_adquisicion,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/inventory/costs/reconcile")
+def reconcile_inventory_costs(
+    _: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    try:
+        approved_invoices = facturas_mongodb.listar_aprobadas_con_items()
+        return inventario.completar_costos_desde_facturas_aprobadas(
+            approved_invoices
+        )
+    except PyMongoError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="No fue posible consultar las facturas aprobadas",
+        ) from exc
+    except ConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except MySQLError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="No fue posible completar los costos desde el inventario",
+        ) from exc
+
+
 @app.get("/brands")
 def list_brands() -> list[dict[str, Any]]:
     return marcas.obtener_marcas()
@@ -611,6 +693,7 @@ def add_credit_payment(
             id_credito,
             monto=data.monto,
             id_usuario=int(session["id_usuario"]),
+            metodo_pago=data.metodo_pago,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -629,14 +712,16 @@ def credit_reports(_: dict[str, Any] = Depends(require_admin)) -> dict[str, floa
 
 
 @app.post("/sales")
-def create_sale(data: SaleRequest) -> dict[str, Any]:
+def create_sale(
+    data: SaleRequest,
+    session: dict[str, Any] = Depends(require_session),
+) -> dict[str, Any]:
     try:
         sale_result = ventas.registrar_venta(
             subtotal=data.subtotal,
             productos=[item.model_dump() for item in data.productos],
             descuento_total=data.descuento_total,
             metodo_pago=data.metodo_pago,
-            rut_empleado=data.rut_empleado,
             cliente_rut=data.cliente_rut,
             metodo_pago_pie=data.metodo_pago_pie,
             ultimos_4_digitos=data.ultimos_4_digitos,
@@ -646,6 +731,7 @@ def create_sale(data: SaleRequest) -> dict[str, Any]:
             marca_tarjeta=data.marca_tarjeta,
             pie_credito=data.pie_credito,
             cuotas_credito=data.cuotas_credito,
+            id_usuario=int(session["id_usuario"]),
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -821,6 +907,11 @@ async def scan_invoice(
             content,
             Path(filename).suffix,
         )
+        identidad_dte = (
+            factura_ocr.extraer_identidad_dte_xml(content)
+            if Path(filename).suffix.lower() == ".xml"
+            else None
+        )
         return facturas_mongodb.guardar_factura(
             content,
             filename,
@@ -828,11 +919,14 @@ async def scan_invoice(
             int(session["id_usuario"]),
             items,
             extraction_method,
+            identidad_dte=identidad_dte,
         )
     except factura_ocr.OCREngineUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except facturas_mongodb.FacturaDuplicadaError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="No fue posible guardar la factura en MongoDB") from exc
 
@@ -882,15 +976,44 @@ def update_invoice_items(
         invoice = facturas_mongodb.actualizar_items(
             factura_id,
             [item.model_dump() for item in data.items],
+            identidad_dte={
+                "rut_emisor": data.rut_emisor,
+                "tipo_dte": data.tipo_dte,
+                "folio": data.folio,
+            },
         )
         if invoice is not None:
             return invoice
         existing = facturas_mongodb.obtener_factura(factura_id)
+    except facturas_mongodb.FacturaDuplicadaError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="No fue posible actualizar la factura en MongoDB") from exc
     if existing is None:
         raise HTTPException(status_code=404, detail="Factura no encontrada")
     raise HTTPException(status_code=409, detail="Solo se pueden editar facturas pendientes de aprobación")
+
+
+@app.delete("/api/facturas/{factura_id}", status_code=204)
+def delete_invoice(
+    factura_id: str,
+    _: dict[str, Any] = Depends(require_session),
+) -> Response:
+    try:
+        deleted = facturas_mongodb.eliminar_factura_pendiente(factura_id)
+        if deleted:
+            return Response(status_code=204)
+        existing = facturas_mongodb.obtener_factura(factura_id)
+    except PyMongoError as exc:
+        raise HTTPException(status_code=503, detail="No fue posible eliminar la factura desde MongoDB") from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Factura no encontrada")
+    raise HTTPException(status_code=409, detail="Solo se pueden eliminar facturas pendientes")
 
 
 @app.put(
@@ -914,6 +1037,10 @@ def approve_invoice(
         raise HTTPException(status_code=503, detail="No fue posible actualizar la factura en MongoDB") from exc
 
     try:
+        if not all(invoice.get(field) for field in ("rut_emisor", "tipo_dte", "folio")):
+            raise ValueError(
+                "Completa el RUT emisor, tipo DTE y folio antes de aprobar la factura"
+            )
         aplicar_factura_aprobada(
             factura_id,
             invoice["items"],
@@ -928,6 +1055,10 @@ def approve_invoice(
     except ConnectionError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except MySQLError as exc:
+        _logger.exception(
+            "No se pudo ingresar la factura %s al inventario en MariaDB",
+            factura_id,
+        )
         raise HTTPException(status_code=503, detail="No fue posible actualizar el inventario en MariaDB; reintenta la aprobación") from exc
 
     try:

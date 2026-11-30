@@ -96,6 +96,16 @@ export function ClientesPage(props) {
       setDetailLoading(null);
     }
   }
+  async function refreshCreditAfterPayment(id) {
+    const [updatedCredit, updatedDetail, updatedSummary] = await Promise.all([
+      clientService.credit(selected.rut),
+      clientService.creditDetail(selected.rut, id),
+      clientService.summary(),
+    ]);
+    setCredit(updatedCredit);
+    setCreditDetails((current) => ({ ...current, [id]: updatedDetail }));
+    setSummary(updatedSummary);
+  }
   async function add(e) {
     e.preventDefault();
     try {
@@ -136,7 +146,7 @@ export function ClientesPage(props) {
           <div className="client-profile">
             <div className="client-avatar">{initials(selected.nombre)}</div>
             <div>
-              <span>Ficha de clienta</span>
+              <span>Ficha de clienta · {selected.tipo_clienta || "Nueva"}</span>
               <h2>{selected.nombre || "Sin nombre"}</h2>
               <p>RUT {selected.rut || "—"}</p>
             </div>
@@ -232,6 +242,9 @@ export function ClientesPage(props) {
                             >
                               {x.estado_nombre || "Pendiente"}
                             </span>
+                            {Number(x.es_demo) === 1 && (
+                              <span className="status-pill low">DEMO</span>
+                            )}
                           </td>
                           <td>
                             <button
@@ -252,6 +265,9 @@ export function ClientesPage(props) {
                                 data={creditDetails[x.id]}
                                 loading={detailLoading === x.id}
                                 error={detailError}
+                                onPaymentRecorded={() =>
+                                  refreshCreditAfterPayment(x.id)
+                                }
                               />
                             </td>
                           </tr>
@@ -325,6 +341,7 @@ export function ClientesPage(props) {
                     <th>Celular</th>
                     <th>Dirección</th>
                     <th>Actividad económica</th>
+                    <th>Segmento</th>
                     <th></th>
                   </tr>
                 </thead>
@@ -347,13 +364,18 @@ export function ClientesPage(props) {
                         <td>{c.direccion || "—"}</td>
                         <td>{c.actividad_economica || "—"}</td>
                         <td>
+                          <span className="category-pill">
+                            {c.tipo_clienta || "Nueva"}
+                          </span>
+                        </td>
+                        <td>
                           <ChevronRight />
                         </td>
                       </tr>
                     ))
                   ) : (
                     <tr>
-                      <td colSpan="6">
+                      <td colSpan="7">
                         <div className="empty-state">
                           <UsersRound />
                           <strong>No hay clientas para mostrar</strong>
@@ -469,7 +491,12 @@ export function ClientesPage(props) {
     </AppLayout>
   );
 }
-function CreditDetail({ data, loading, error }) {
+function CreditDetail({ data, loading, error, onPaymentRecorded }) {
+  const [paymentAmount, setPaymentAmount] = React.useState("");
+  const [paymentMethod, setPaymentMethod] = React.useState("credito");
+  const [paymentError, setPaymentError] = React.useState("");
+  const [paymentMessage, setPaymentMessage] = React.useState("");
+  const [savingPayment, setSavingPayment] = React.useState(false);
   if (loading) return <div className="credit-detail-state">Cargando detalle de compra...</div>;
   if (error) return <div className="credit-detail-state error">{error}</div>;
   if (!data) return null;
@@ -484,6 +511,49 @@ function CreditDetail({ data, loading, error }) {
     (total, item) => total + Number(item.monto_cuota || 0),
     0,
   );
+  const outstandingAmount = installments.reduce(
+    (total, item) => total + Number(item.saldo_pendiente || 0),
+    0,
+  );
+  async function recordPayment(event) {
+    event.preventDefault();
+    const amount = Number(paymentAmount);
+    if (!Number.isFinite(amount) || amount <= 0 || amount > outstandingAmount) {
+      setPaymentError(
+        `Ingresa un monto entre $1 y ${money(outstandingAmount)}.`,
+      );
+      return;
+    }
+
+    setSavingPayment(true);
+    setPaymentError("");
+    setPaymentMessage("");
+    try {
+      const result = await clientService.recordCreditPayment(
+        data.id_credito,
+        amount,
+        paymentMethod,
+      );
+      setPaymentAmount("");
+      setPaymentMessage(
+        `Pago de ${money(result.monto)} registrado. Se verá en el arqueo como ${paymentMethod === "credito" ? "tarjeta de crédito" : paymentMethod === "debito" ? "tarjeta de débito" : paymentMethod}.`,
+      );
+      try {
+        await onPaymentRecorded();
+      } catch {
+        setPaymentMessage(
+          "El pago quedó registrado; no se pudo actualizar la hoja de crédito. Recarga la página para ver el saldo.",
+        );
+      }
+    } catch (requestError) {
+      setPaymentError(
+        requestError?.response?.data?.detail ||
+          "No fue posible registrar el pago.",
+      );
+    } finally {
+      setSavingPayment(false);
+    }
+  }
 
   return (
     <div className="credit-detail">
@@ -491,6 +561,9 @@ function CreditDetail({ data, loading, error }) {
         <div>
           <h3>Compra #{data.id_venta}</h3>
           <span>Realizada el {date(data.fecha_venta)}</span>
+          {Number(data.es_demo) === 1 && (
+            <span className="status-pill low">Registro ficticio de demostración</span>
+          )}
         </div>
         <strong>{completedCount} de {installments.length} cuotas pagadas</strong>
       </div>
@@ -554,6 +627,49 @@ function CreditDetail({ data, loading, error }) {
           </table>
         </div>
       </section>
+      {outstandingAmount > 0 && (
+        <form className="credit-detail__section" onSubmit={recordPayment}>
+          <h4>Registrar pago de Crédito Girasol</h4>
+          <p>El pago quedará incluido en el arqueo según el medio seleccionado.</p>
+          <div className="form-grid">
+            <label>
+              Monto abonado
+              <input
+                type="number"
+                min="1"
+                max={outstandingAmount}
+                step="1"
+                value={paymentAmount}
+                onChange={(event) => setPaymentAmount(event.target.value)}
+                disabled={savingPayment}
+                required
+              />
+            </label>
+            <label>
+              Medio de pago
+              <select
+                value={paymentMethod}
+                onChange={(event) => setPaymentMethod(event.target.value)}
+                disabled={savingPayment}
+              >
+                <option value="credito">Tarjeta de crédito</option>
+                <option value="debito">Tarjeta de débito</option>
+                <option value="transferencia">Transferencia</option>
+                <option value="efectivo">Efectivo</option>
+              </select>
+            </label>
+          </div>
+          {paymentError && <p className="login-error" role="alert">{paymentError}</p>}
+          {paymentMessage && <p className="feedback" role="status">{paymentMessage}</p>}
+          <button
+            type="submit"
+            className="primary-button"
+            disabled={savingPayment || outstandingAmount <= 0}
+          >
+            {savingPayment ? "Registrando pago…" : "Registrar pago"}
+          </button>
+        </form>
+      )}
     </div>
   );
 }

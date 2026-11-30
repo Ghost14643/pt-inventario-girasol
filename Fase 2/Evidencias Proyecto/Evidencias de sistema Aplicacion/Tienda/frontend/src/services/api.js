@@ -53,6 +53,14 @@ export const inventoryService = {
       .then((r) => r.data),
   setActive: (id, activo) =>
     api.patch(`/inventory/${id}/status`, { activo }).then((r) => r.data),
+  updateName: (id, nombre) =>
+    api.patch(`/inventory/${id}/name`, { nombre }).then((r) => r.data),
+  updateCost: (id, costo_adquisicion) =>
+    api
+      .patch(`/inventory/${id}/cost`, { costo_adquisicion })
+      .then((r) => r.data),
+  reconcileCostsFromInvoices: () =>
+    api.post("/inventory/costs/reconcile").then((r) => r.data),
   summary: (stockLowMax = 5) =>
     api
       .get("/inventory/summary", { params: { stock_bajo_maximo: stockLowMax } })
@@ -84,10 +92,12 @@ export const invoiceService = {
   pending: () => api.get("/api/facturas/pendientes").then((r) => r.data),
   file: (id) =>
     api.get(`/api/facturas/${encodeURIComponent(id)}/archivo`, { responseType: "blob" }).then((r) => r.data),
-  saveItems: (id, items) =>
-    api.put(`/api/facturas/${encodeURIComponent(id)}`, { items }).then((r) => r.data),
+  saveItems: (id, items, identity) =>
+    api.put(`/api/facturas/${encodeURIComponent(id)}`, { items, ...identity }).then((r) => r.data),
   approve: (id) =>
     api.put(`/api/facturas/${encodeURIComponent(id)}/aprobar`).then((r) => r.data),
+  remove: (id) =>
+    api.delete(`/api/facturas/${encodeURIComponent(id)}`),
 };
 
 export const salesService = {
@@ -116,8 +126,10 @@ export const clientService = {
   credit: (rut) => api.get(`/clients/${rut}/credit`).then((r) => r.data),
   creditDetail: (rut, id) =>
     api.get(`/clients/${rut}/credit/${id}`).then((r) => r.data),
-  recordCreditPayment: (id, monto) =>
-    api.post(`/credits/${id}/payments`, { monto }).then((r) => r.data),
+  recordCreditPayment: (id, monto, metodo_pago = "credito") =>
+    api
+      .post(`/credits/${id}/payments`, { monto, metodo_pago })
+      .then((r) => r.data),
   creditReports: () => api.get("/credit/reports").then((r) => r.data),
   creditSearch: (search) =>
     api

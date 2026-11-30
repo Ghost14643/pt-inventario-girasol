@@ -31,6 +31,8 @@ export function VentasPage({ session, ...props }) {
   const [barcode, setBarcode] = React.useState("");
   const [items, setItems] = React.useState([]);
   const [method, setMethod] = React.useState("efectivo");
+  const [creditDownPaymentMethod, setCreditDownPaymentMethod] =
+    React.useState("debito");
   const [msg, setMsg] = React.useState("");
   const [clientSearch, setClientSearch] = React.useState("");
   const [clientResults, setClientResults] = React.useState([]);
@@ -103,7 +105,12 @@ export function VentasPage({ session, ...props }) {
     method === "credito_girasol" &&
     (!selectedClient || total > selectedClient.credito_disponible);
 
-  const isCardPayment = method === "debito" || method === "credito";
+  const cardPaymentMethod =
+    method === "credito_girasol" ? creditDownPaymentMethod : method;
+  const isCardPayment =
+    method === "debito" ||
+    method === "credito" ||
+    (method === "credito_girasol" && creditDownPaymentMethod === "debito");
 
   async function sell() {
     if (method === "credito_girasol" && !selectedClient) {
@@ -134,7 +141,9 @@ export function VentasPage({ session, ...props }) {
       }
 
       const cuotas =
-        method === "debito" ? 1 : Number(cardPayment.cantidad_cuotas);
+        cardPaymentMethod === "debito"
+          ? 1
+          : Number(cardPayment.cantidad_cuotas);
       if (!Number.isInteger(cuotas) || cuotas < 1) {
         setMsg(
           "La cantidad de cuotas debe ser un número entero mayor que cero.",
@@ -154,14 +163,17 @@ export function VentasPage({ session, ...props }) {
         productos: items,
         descuento_total: 0,
         metodo_pago: method,
-        rut_empleado: session.rut || "sistema",
+        metodo_pago_pie:
+          method === "credito_girasol" ? creditDownPaymentMethod : "efectivo",
         cliente_rut: selectedClient?.rut || null,
         ...(isCardPayment && {
           ultimos_4_digitos: cardPayment.ultimos_4_digitos,
           codigo_autorizacion: cardPayment.codigo_autorizacion.trim(),
           numero_comprobante: cardPayment.numero_comprobante.trim(),
           cantidad_cuotas:
-            method === "debito" ? 1 : Number(cardPayment.cantidad_cuotas),
+            cardPaymentMethod === "debito"
+              ? 1
+              : Number(cardPayment.cantidad_cuotas),
           marca_tarjeta: cardPayment.marca_tarjeta.trim() || null,
         }),
       });
@@ -417,6 +429,22 @@ export function VentasPage({ session, ...props }) {
                   <small>Busca por nombre o RUT</small>
                 </div>
               </div>
+              <label>
+                Medio de pago del pie
+                <select
+                  value={creditDownPaymentMethod}
+                  onChange={(event) =>
+                    setCreditDownPaymentMethod(event.target.value)
+                  }
+                >
+                  <option value="debito">Tarjeta de débito</option>
+                  <option value="efectivo">Efectivo</option>
+                </select>
+              </label>
+              <small>
+                El pie se registrará en el medio elegido; el saldo restante
+                quedará financiado por Crédito Girasol.
+              </small>
               {selectedClient ? (
                 <div className="selected-credit-client">
                   <span>
@@ -424,7 +452,9 @@ export function VentasPage({ session, ...props }) {
                   </span>
                   <div>
                     <strong>{selectedClient.nombre}</strong>
-                    <small>{selectedClient.rut}</small>
+                    <small>
+                      {selectedClient.tipo_clienta} · {selectedClient.rut}
+                    </small>
                     <p>
                       Disponible{" "}
                       <b>{money(selectedClient.credito_disponible)}</b> de{" "}
@@ -462,7 +492,9 @@ export function VentasPage({ session, ...props }) {
                       >
                         <span>
                           <strong>{client.nombre}</strong>
-                          <small>{client.rut}</small>
+                          <small>
+                            {client.tipo_clienta} · {client.rut}
+                          </small>
                         </span>
                         <span>
                           <small>Disponible</small>

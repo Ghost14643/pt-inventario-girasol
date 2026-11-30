@@ -10,6 +10,9 @@ from backend.db.conexion import conectar_mydb
 
 CENTAVO = Decimal("0.01")
 TOPE_LEGADO_POR_DEFECTO = 100000
+RUT_ANTIGUA_UMBRAL = 11_000_000
+TOPE_CLIENTA_ANTIGUA = 500_000
+TOPE_CLIENTA_NUEVA = 100_000
 POLITICAS = {
     "Inicial": {"minimo_pie": Decimal("0.40"), "maximo_cuotas": 3, "tope_sugerido": 50000},
     "Recurrente": {"minimo_pie": Decimal("0.25"), "maximo_cuotas": 6, "tope_sugerido": 100000},
@@ -51,6 +54,21 @@ def _tope_nivel_credito(nivel: str, tope_cliente: int | Decimal | None) -> int:
     return int(cap)
 
 
+def _tipo_clienta(rut_cliente: int) -> str:
+    return "Antigua" if int(rut_cliente) < RUT_ANTIGUA_UMBRAL else "Nueva"
+
+
+def _tope_clienta(
+    rut_cliente: int,
+    nivel: str,
+    tope_cliente: int | Decimal | None,
+) -> int:
+    client_cap = int(tope_cliente or 0)
+    if _tipo_clienta(rut_cliente) == "Antigua":
+        return TOPE_CLIENTA_ANTIGUA
+    return min(TOPE_CLIENTA_NUEVA, _tope_nivel_credito(nivel, client_cap))
+
+
 def asegurar_esquema_credito(cursor) -> None:
     """Crea las tablas nuevas de abonos también en volúmenes Docker existentes."""
     cursor.execute("SHOW COLUMNS FROM producto LIKE 'costo_adquisicion'")
@@ -71,6 +89,7 @@ def asegurar_esquema_credito(cursor) -> None:
             id_credito INT NOT NULL,
             id_usuario INT NOT NULL,
             monto DECIMAL(10,2) NOT NULL,
+            metodo_pago VARCHAR(20) NULL,
             fecha DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (id_abono),
             KEY idx_abono_credito_fecha (id_credito, fecha),
@@ -80,6 +99,11 @@ def asegurar_esquema_credito(cursor) -> None:
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         """
     )
+    cursor.execute("SHOW COLUMNS FROM abono_credito LIKE 'metodo_pago'")
+    if cursor.fetchone() is None:
+        cursor.execute(
+            "ALTER TABLE abono_credito ADD COLUMN metodo_pago VARCHAR(20) NULL"
+        )
     cursor.execute(
         """
         CREATE TABLE IF NOT EXISTS detalle_abono_credito (
@@ -92,6 +116,22 @@ def asegurar_esquema_credito(cursor) -> None:
             CONSTRAINT fk_detalle_abono_abono FOREIGN KEY (id_abono) REFERENCES abono_credito (id_abono),
             CONSTRAINT fk_detalle_abono_cuota FOREIGN KEY (id_cuota_credito) REFERENCES cuota_credito (id_cuota_credito),
             CONSTRAINT ck_detalle_abono_monto CHECK (monto > 0)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """
+    )
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS demo_credit_seed (
+            rut_cliente INT NOT NULL,
+            id_venta INT NULL,
+            estado VARCHAR(20) NOT NULL,
+            creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (rut_cliente),
+            UNIQUE KEY uq_demo_credit_seed_venta (id_venta),
+            CONSTRAINT fk_demo_credit_seed_cliente
+                FOREIGN KEY (rut_cliente) REFERENCES cliente (rut_cliente),
+            CONSTRAINT fk_demo_credit_seed_venta
+                FOREIGN KEY (id_venta) REFERENCES venta (id_venta)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         """
     )
@@ -156,7 +196,7 @@ def _perfil(cursor, rut_cliente: int, *, bloquear: bool = False) -> dict[str, An
     completed = int((cursor.fetchone() or {}).get("creditos_puntuales") or 0)
     level = _nivel_credito(completed)
     policy = POLITICAS[level]
-    cap = _tope_nivel_credito(level, client.get("tope_credito"))
+    cap = _tope_clienta(rut_cliente, level, client.get("tope_credito"))
 
     balance = _saldo_pendiente(cursor, rut_cliente)
     cursor.execute(
@@ -178,6 +218,7 @@ def _perfil(cursor, rut_cliente: int, *, bloquear: bool = False) -> dict[str, An
     overdue = int((cursor.fetchone() or {}).get("cuotas_vencidas") or 0)
     return {
         "nombre": client["nombre"],
+        "tipo_clienta": _tipo_clienta(rut_cliente),
         "nivel_credito": level,
         "creditos_puntuales_finalizados": completed,
         "minimo_pie_porcentaje": int(policy["minimo_pie"] * 100),
@@ -263,10 +304,25 @@ def registrar_credito_venta(
     }
 
 
-def registrar_abono(id_credito: int, *, monto: int | float | Decimal, id_usuario: int) -> dict[str, Any]:
+def registrar_abono(
+    id_credito: int,
+    *,
+    monto: int | float | Decimal,
+    id_usuario: int,
+    metodo_pago: str = "credito",
+) -> dict[str, Any]:
     amount = _dinero(monto)
     if amount <= 0:
         raise ValueError("El abono debe ser mayor que cero")
+    payment_method = str(metodo_pago or "").strip().lower()
+    if payment_method not in {
+        "efectivo",
+        "debito",
+        "credito",
+        "transferencia",
+        "otro",
+    }:
+        raise ValueError("El medio de pago del abono no es válido")
     conn = _conexion()
     cursor = conn.cursor(dictionary=True)
     try:
@@ -301,7 +357,13 @@ def registrar_abono(id_credito: int, *, monto: int | float | Decimal, id_usuario
         if amount > outstanding:
             raise ValueError(f"El abono supera el saldo pendiente de {int(outstanding)}")
 
-        cursor.execute("INSERT INTO abono_credito (id_credito, id_usuario, monto) VALUES (%s, %s, %s)", (id_credito, id_usuario, amount))
+        cursor.execute(
+            """
+            INSERT INTO abono_credito (id_credito, id_usuario, monto, metodo_pago)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (id_credito, id_usuario, amount, payment_method),
+        )
         id_abono = int(cursor.lastrowid)
         remaining = amount
         today = date.today()
@@ -338,7 +400,13 @@ def registrar_abono(id_credito: int, *, monto: int | float | Decimal, id_usuario
             pagado_id = _estado_id(cursor, "Pagado")
             cursor.execute("UPDATE credito SET id_estado_credito = %s WHERE id_credito = %s", (pagado_id, id_credito))
         conn.commit()
-        return {"id_abono": id_abono, "monto": float(amount), "saldo_pendiente": float(outstanding - amount), "asignaciones": allocations}
+        return {
+            "id_abono": id_abono,
+            "monto": float(amount),
+            "metodo_pago": payment_method,
+            "saldo_pendiente": float(outstanding - amount),
+            "asignaciones": allocations,
+        }
     except Exception:
         conn.rollback()
         raise

@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Check,
+  Copy,
   Eye,
   FileText,
   LoaderCircle,
@@ -12,7 +13,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { inventoryService, invoiceService } from '../services/api.js';
+import { brandService, inventoryService, invoiceService } from '../services/api.js';
 
 const pendingStatus = 'PENDIENTE_APROBACION';
 const processingStatus = 'EN_PROCESO_APROBACION';
@@ -23,23 +24,60 @@ const extractionLabels = {
   REVISION_MANUAL: 'Revisión manual',
 };
 
+const createProductGroupId = () =>
+  globalThis.crypto?.randomUUID?.() ||
+  `producto-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
 function errorMessage(error, fallback) {
   return error?.response?.data?.detail || fallback;
 }
 
+function inventoryProductLabel(product) {
+  const variant = [product.talla, product.color].filter(Boolean).join(' · ');
+  const details = [
+    product.Marca,
+    product.codigo_base,
+    variant,
+    `SKU ${product.barcode}`,
+  ].filter(Boolean);
+  return `${product.Prenda} · ${details.join(' · ')} · ${product['Total Stock'] || 0} un.`;
+}
+
 function toEditableItems(items = []) {
-  return items.map((item) => ({
-    ...item,
-    cantidad: String(item.cantidad),
-    precio_costo: item.precio_costo == null ? '' : String(item.precio_costo),
-    precio_venta: item.precio_venta == null ? '' : String(item.precio_venta),
-  }));
+  const groups = new Map();
+  return items.map((item, index) => {
+    const codigoProveedor = item.codigo_proveedor || item.sku || '';
+    const groupKey = `${codigoProveedor.trim().toLowerCase()}|${(item.nombre || '').trim().toLowerCase()}`;
+    const grupoProducto = item.grupo_producto || (
+      codigoProveedor
+        ? groups.get(groupKey) || createProductGroupId()
+        : createProductGroupId()
+    );
+    if (codigoProveedor && !groups.has(groupKey)) {
+      groups.set(groupKey, grupoProducto);
+    }
+
+    return {
+      ...item,
+      sku: item.sku === codigoProveedor ? '' : item.sku || '',
+      codigo_proveedor: codigoProveedor,
+      codigo_base: item.codigo_base || '',
+      grupo_producto: grupoProducto || `producto-${index}`,
+      talla: item.talla || '',
+      color: item.color || '',
+      cantidad: String(item.cantidad),
+      marca: item.marca || '',
+      precio_costo: item.precio_costo == null ? '' : String(item.precio_costo),
+      precio_venta: item.precio_venta == null ? '' : String(item.precio_venta),
+    };
+  });
 }
 
 export function InvoiceReceivingPanel() {
   const [file, setFile] = React.useState(null);
   const [invoices, setInvoices] = React.useState([]);
   const [catalogue, setCatalogue] = React.useState([]);
+  const [brands, setBrands] = React.useState([]);
   const [selectedId, setSelectedId] = React.useState('');
   const [items, setItems] = React.useState([]);
   const [loading, setLoading] = React.useState(true);
@@ -47,7 +85,13 @@ export function InvoiceReceivingPanel() {
   const [error, setError] = React.useState('');
   const [message, setMessage] = React.useState('');
   const [preview, setPreview] = React.useState(null);
+  const [invoiceToDelete, setInvoiceToDelete] = React.useState(null);
   const [margin, setMargin] = React.useState('');
+  const [identity, setIdentity] = React.useState({
+    rut_emisor: '',
+    tipo_dte: '',
+    folio: '',
+  });
   const fileInput = React.useRef(null);
   const selectedInvoice = invoices.find((invoice) => invoice.id === selectedId);
   const canEdit = selectedInvoice?.estado === pendingStatus;
@@ -71,14 +115,25 @@ export function InvoiceReceivingPanel() {
     inventoryService.list()
       .then(setCatalogue)
       .catch((cause) => setError(errorMessage(cause, 'No se pudo cargar el catálogo para vincular los SKU.')));
+    brandService.list()
+      .then(setBrands)
+      .catch((cause) => setError(errorMessage(cause, 'No se pudieron cargar las marcas.')));
   }, []);
 
   React.useEffect(() => {
     setItems(toEditableItems(selectedInvoice?.items));
+    setIdentity({
+      rut_emisor: selectedInvoice?.rut_emisor || '',
+      tipo_dte: selectedInvoice?.tipo_dte ? String(selectedInvoice.tipo_dte) : '',
+      folio: selectedInvoice?.folio || '',
+    });
   }, [
     selectedInvoice?.id,
     selectedInvoice?.fecha_actualizacion,
     selectedInvoice?.estado,
+    selectedInvoice?.rut_emisor,
+    selectedInvoice?.tipo_dte,
+    selectedInvoice?.folio,
   ]);
 
   React.useEffect(() => {
@@ -109,7 +164,7 @@ export function InvoiceReceivingPanel() {
       setSelectedId(invoice.id);
       setFile(null);
       if (fileInput.current) fileInput.current.value = '';
-      setMessage('Factura procesada. Revisa los productos, asígnalos al catálogo y confirma los precios antes de aprobar.');
+      setMessage('Factura procesada. Revisa los productos y confirma RUT emisor, tipo DTE y folio antes de aprobar.');
     } catch (cause) {
       setError(errorMessage(cause, 'No se pudo escanear la factura.'));
     } finally {
@@ -126,17 +181,74 @@ export function InvoiceReceivingPanel() {
   }
 
   function selectInventorySku(index, value) {
-    const product = catalogue.find((row) => String(row.barcode).trim() === value.trim());
-    setItems((current) => current.map((item, itemIndex) => {
-      if (itemIndex !== index) return item;
-      if (!product) return { ...item, sku: value };
-      return {
-        ...item,
-        sku: value,
-        nombre: product.Prenda || item.nombre,
-        precio_venta: String(Number(product.Precio || 0)),
-      };
-    }));
+    const product = catalogue.find((row) =>
+      String(row.barcode || row.sku || '').trim().toLowerCase() === value.trim().toLowerCase(),
+    );
+    setItems((current) => {
+      const group = current[index]?.grupo_producto;
+      return current.map((item, itemIndex) => {
+        if (itemIndex !== index && item.grupo_producto !== group) return item;
+        if (!value || !product) {
+          return itemIndex === index ? { ...item, sku: '' } : item;
+        }
+        const sharedProduct = {
+          ...item,
+          codigo_base: product.codigo_base || item.codigo_base,
+          nombre: product.Prenda || item.nombre,
+          marca: product.Marca === 'Sin marca' ? item.marca : product.Marca || item.marca,
+        };
+        if (itemIndex !== index) return sharedProduct;
+        return {
+          ...sharedProduct,
+          sku: product.barcode || product.sku,
+          talla: product.talla || item.talla,
+          color: product.color || item.color,
+          precio_venta: String(Number(product.Precio || 0)),
+        };
+      });
+    });
+  }
+
+  function selectProductBase(index, value) {
+    const product = catalogue.find((row) =>
+      String(row.codigo_base || '').trim().toLowerCase() === value.trim().toLowerCase(),
+    );
+    setItems((current) => {
+      const group = current[index]?.grupo_producto;
+      return current.map((item, itemIndex) => {
+        if (itemIndex !== index && item.grupo_producto !== group) return item;
+        if (!product) return { ...item, codigo_base: value, sku: '' };
+        return {
+          ...item,
+          codigo_base: value,
+          sku: '',
+          nombre: product.Prenda || item.nombre,
+          marca: product.Marca || item.marca,
+        };
+      });
+    });
+  }
+
+  function isExistingSku(value) {
+    const sku = value.trim().toLowerCase();
+    if (!sku) return false;
+    return catalogue.some((product) =>
+      String(product.barcode || product.sku || '').trim().toLowerCase() === sku,
+    );
+  }
+
+  function addVariant(index) {
+    setItems((current) => {
+      const source = current[index];
+      if (!source) return current;
+      return [...current, {
+        ...source,
+        sku: '',
+        talla: '',
+        color: '',
+        cantidad: '1',
+      }];
+    });
   }
 
   function validatedItems() {
@@ -147,21 +259,27 @@ export function InvoiceReceivingPanel() {
     const cleanItems = items.map((item) => ({
       sku: item.sku.trim(),
       codigo_proveedor: item.codigo_proveedor.trim(),
+      codigo_base: item.codigo_base.trim(),
       nombre: item.nombre.trim(),
+      marca: item.marca.trim(),
+      grupo_producto: item.grupo_producto,
+      talla: item.talla.trim(),
+      color: item.color.trim(),
       cantidad: Number(item.cantidad),
       precio_costo: item.precio_costo === '' ? null : Number(item.precio_costo),
       precio_venta: item.precio_venta === '' ? null : Number(item.precio_venta),
     }));
     if (cleanItems.some((item) =>
-      !item.sku
+      (!item.sku && !item.codigo_proveedor && !item.codigo_base)
       || !Number.isInteger(item.cantidad)
       || item.cantidad < 1
+      || (!isExistingSku(item.sku) && (!item.nombre || !item.marca))
       || item.precio_venta == null
       || !Number.isFinite(item.precio_venta)
       || item.precio_venta < 0
       || (item.precio_costo != null && (!Number.isFinite(item.precio_costo) || item.precio_costo < 0))
     )) {
-      setError('Completa un SKU existente, una cantidad entera y un precio de venta válido para cada línea.');
+      setError('Completa el SKU, la cantidad y el precio de venta; para un producto nuevo indica también nombre y marca.');
       return null;
     }
     return cleanItems;
@@ -185,13 +303,22 @@ export function InvoiceReceivingPanel() {
 
   async function saveItems() {
     if (!selectedInvoice || !canEdit) return;
+    const identityValues = [
+      identity.rut_emisor.trim(),
+      identity.tipo_dte.trim(),
+      identity.folio.trim(),
+    ];
+    if (identityValues.some(Boolean) && identityValues.some((value) => !value)) {
+      setError('Completa los tres datos de identificación DTE o déjalos vacíos.');
+      return;
+    }
     const cleanItems = validatedItems();
     if (!cleanItems) return;
     setBusy('save');
     setError('');
     setMessage('');
     try {
-      const updated = await invoiceService.saveItems(selectedInvoice.id, cleanItems);
+      const updated = await invoiceService.saveItems(selectedInvoice.id, cleanItems, identity);
       setInvoices((current) => current.map((invoice) => invoice.id === updated.id ? updated : invoice));
       setMessage('Líneas guardadas correctamente.');
     } catch (cause) {
@@ -225,11 +352,15 @@ export function InvoiceReceivingPanel() {
     setError('');
     setMessage('');
     if (canEdit) {
+      if (!identity.rut_emisor.trim() || !identity.tipo_dte.trim() || !identity.folio.trim()) {
+        setError('Completa el RUT emisor, tipo DTE y folio antes de aprobar la factura.');
+        return;
+      }
       const cleanItems = validatedItems();
       if (!cleanItems) return;
       setBusy('approve');
       try {
-        const updated = await invoiceService.saveItems(selectedInvoice.id, cleanItems);
+        const updated = await invoiceService.saveItems(selectedInvoice.id, cleanItems, identity);
         setInvoices((current) => current.map((invoice) => invoice.id === updated.id ? updated : invoice));
       } catch (cause) {
         setError(errorMessage(cause, 'No se pudieron guardar los productos de la factura.'));
@@ -254,6 +385,26 @@ export function InvoiceReceivingPanel() {
       } catch (refreshError) {
         setError(`${approvalError} ${errorMessage(refreshError, 'No se pudo actualizar la lista de facturas.')}`);
       }
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function deleteInvoice() {
+    if (!invoiceToDelete || busy) return;
+    const invoice = invoiceToDelete;
+    setBusy('delete');
+    setError('');
+    setMessage('');
+    try {
+      await invoiceService.remove(invoice.id);
+      setInvoices((current) => current.filter((item) => item.id !== invoice.id));
+      setSelectedId((current) => current === invoice.id ? '' : current);
+      setInvoiceToDelete(null);
+      setPreview(null);
+      setMessage('Factura pendiente eliminada.');
+    } catch (cause) {
+      setError(errorMessage(cause, 'No se pudo eliminar la factura.'));
     } finally {
       setBusy('');
     }
@@ -290,7 +441,7 @@ export function InvoiceReceivingPanel() {
             {busy === 'scan' ? 'Procesando…' : 'Subir factura'}
           </button>
         </div>
-        <p className="invoice-note">La extracción solo propone datos: siempre revisa los productos, cantidades y precios antes de aprobar.</p>
+        <p className="invoice-note">La extracción propone los productos; valida los datos. En PDF o imagen, completa manualmente RUT emisor, tipo DTE y folio antes de aprobar.</p>
       </section>
 
       <div className="invoice-columns">
@@ -314,26 +465,43 @@ export function InvoiceReceivingPanel() {
             {loading ? (
               <div className="table-message">Cargando facturas…</div>
             ) : invoices.length ? invoices.map((invoice) => (
-              <button
-                className={`invoice-pending__item ${selectedId === invoice.id ? 'is-selected' : ''}`}
-                type="button"
-                key={invoice.id}
-                onClick={() => {
-                  setSelectedId(invoice.id);
-                  setPreview(null);
-                  setError('');
-                  setMessage('');
-                }}
-              >
-                <FileText size={19} />
-                <span>
-                  <strong>{invoice.nombre_archivo}</strong>
-                  <small>{new Date(invoice.fecha_creacion).toLocaleString('es-CL')}</small>
-                </span>
-                <em className={invoice.estado === processingStatus ? 'is-processing' : ''}>
-                  {invoice.estado === processingStatus ? 'En proceso' : 'Pendiente'}
-                </em>
-              </button>
+              <div className="invoice-pending__card" key={invoice.id}>
+                <button
+                  className={`invoice-pending__item ${selectedId === invoice.id ? 'is-selected' : ''}`}
+                  type="button"
+                  disabled={Boolean(busy)}
+                  onClick={() => {
+                    setSelectedId(invoice.id);
+                    setPreview(null);
+                    setError('');
+                    setMessage('');
+                  }}
+                >
+                  <FileText size={19} />
+                  <span>
+                    <strong>{invoice.nombre_archivo}</strong>
+                    <small>{new Date(invoice.fecha_creacion).toLocaleString('es-CL')}</small>
+                  </span>
+                  <em className={invoice.estado === processingStatus ? 'is-processing' : ''}>
+                    {invoice.estado === processingStatus ? 'En proceso' : 'Pendiente'}
+                  </em>
+                </button>
+                {invoice.estado === pendingStatus && (
+                  <button
+                    className="invoice-pending__delete"
+                    type="button"
+                    aria-label={`Eliminar factura ${invoice.nombre_archivo}`}
+                    title="Eliminar factura pendiente"
+                    disabled={Boolean(busy)}
+                    onClick={() => {
+                      setError('');
+                      setInvoiceToDelete(invoice);
+                    }}
+                  >
+                    <Trash2 size={17} />
+                  </button>
+                )}
+              </div>
             )) : (
               <div className="empty-state compact">
                 <FileText />
@@ -359,8 +527,57 @@ export function InvoiceReceivingPanel() {
                   </span>
                 </div>
               </div>
+              <div className="invoice-metadata">
+                <label>
+                  RUT del proveedor
+                  <input
+                    type="text"
+                    maxLength={15}
+                    placeholder="76.123.456-7"
+                    value={identity.rut_emisor}
+                    disabled={!canEdit}
+                    onChange={(event) => setIdentity((current) => ({
+                      ...current,
+                      rut_emisor: event.target.value,
+                    }))}
+                  />
+                </label>
+                <label>
+                  Tipo de documento
+                  <input
+                    type="number"
+                    min="1"
+                    max="999"
+                    placeholder="33"
+                    value={identity.tipo_dte}
+                    disabled={!canEdit}
+                    onChange={(event) => setIdentity((current) => ({
+                      ...current,
+                      tipo_dte: event.target.value,
+                    }))}
+                  />
+                </label>
+                <label>
+                  Folio
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={20}
+                    placeholder="12345"
+                    value={identity.folio}
+                    disabled={!canEdit}
+                    onChange={(event) => setIdentity((current) => ({
+                      ...current,
+                      folio: event.target.value,
+                    }))}
+                  />
+                </label>
+              </div>
+              <p className="invoice-identity-note">
+                Para una factura electrónica, el tipo suele ser 33. En PDF o imagen, copia el RUT y folio que aparecen en la factura.
+              </p>
               <div className="invoice-review__toolbar">
-                <span>Selecciona el SKU del catálogo y confirma el precio de venta para cada producto.</span>
+                <span>Selecciona una prenda existente para completar marca y SKU automáticamente, o crea una nueva.</span>
                 <div>
                   <button
                     className="secondary-button"
@@ -378,7 +595,12 @@ export function InvoiceReceivingPanel() {
                       onClick={() => setItems((current) => [...current, {
                         sku: '',
                         codigo_proveedor: '',
+                        codigo_base: '',
                         nombre: '',
+                        marca: '',
+                        grupo_producto: createProductGroupId(),
+                        talla: '',
+                        color: '',
                         cantidad: '1',
                         precio_costo: '',
                         precio_venta: '',
@@ -390,48 +612,194 @@ export function InvoiceReceivingPanel() {
                   )}
                 </div>
               </div>
-              <datalist id="girasol-inventory-skus">
+              <datalist id="girasol-inventory-base-codes">
                 {catalogue.map((product) => (
-                  <option key={product.id} value={product.barcode}>
+                  <option key={`${product.id}-base`} value={product.codigo_base}>
                     {product.Prenda} · {product.Marca}
                   </option>
                 ))}
               </datalist>
-              <div className="table-wrap">
-                <table className="data-table invoice-table">
-                  <thead>
-                    <tr><th>SKU Girasol / proveedor</th><th>Producto</th><th>Cant.</th><th>Costo compra</th><th>Precio venta</th><th></th></tr>
-                  </thead>
-                  <tbody>
-                    {items.length ? items.map((item, index) => (
-                      <tr key={`${selectedInvoice.id}-${index}`}>
-                        <td>
-                          <input aria-label="SKU de Girasol" list="girasol-inventory-skus" value={item.sku} disabled={!canEdit || Boolean(busy)} onChange={(event) => selectInventorySku(index, event.target.value)} />
-                          {item.codigo_proveedor && <small className="invoice-provider-code">Prov.: {item.codigo_proveedor}</small>}
-                        </td>
-                        <td><input aria-label="Producto" value={item.nombre} disabled={!canEdit || Boolean(busy)} onChange={(event) => changeItem(index, 'nombre', event.target.value)} /></td>
-                        <td><input aria-label="Cantidad" type="number" min="1" step="1" value={item.cantidad} disabled={!canEdit || Boolean(busy)} onChange={(event) => changeItem(index, 'cantidad', event.target.value)} /></td>
-                        <td><input aria-label="Costo de compra" type="number" min="0" step="1" value={item.precio_costo} disabled={!canEdit || Boolean(busy)} onChange={(event) => changeItem(index, 'precio_costo', event.target.value)} /></td>
-                        <td><input aria-label="Precio de venta" type="number" min="0" step="1" value={item.precio_venta} disabled={!canEdit || Boolean(busy)} onChange={(event) => changeItem(index, 'precio_venta', event.target.value)} /></td>
-                        <td>
-                          {canEdit && (
+              <datalist id="girasol-inventory-brands">
+                {brands.map((brand) => (
+                  <option key={brand.id} value={brand.nombre} />
+                ))}
+              </datalist>
+              <div className="invoice-item-list">
+                {items.length ? items.map((item, index) => {
+                  const selectedProduct = item.sku && catalogue.find((product) =>
+                    String(product.barcode || product.sku || '').trim().toLowerCase()
+                      === item.sku.trim().toLowerCase(),
+                  );
+                  return (
+                    <article className="invoice-item-card" key={`${selectedInvoice.id}-${index}`}>
+                      <div className="invoice-item-card__heading">
+                        <div>
+                          <strong>{item.nombre || `Producto ${index + 1}`}</strong>
+                          <small>Código del proveedor: {item.codigo_proveedor || 'No informado'}</small>
+                        </div>
+                        {canEdit && (
+                          <div className="invoice-line-actions">
+                            <button
+                              className="secondary-button"
+                              type="button"
+                              disabled={Boolean(busy)}
+                              onClick={() => addVariant(index)}
+                            >
+                              <Copy size={15} /> Agregar variante
+                            </button>
                             <button
                               className="icon-button danger"
                               type="button"
-                              aria-label="Eliminar producto"
+                              aria-label={`Eliminar ${item.nombre || 'producto'}`}
                               disabled={Boolean(busy)}
                               onClick={() => setItems((current) => current.filter((_, itemIndex) => itemIndex !== index))}
                             >
                               <Trash2 size={17} />
                             </button>
+                          </div>
+                        )}
+                      </div>
+                      <label className="invoice-item-card__picker">
+                        <span>¿La prenda ya existe en el inventario?</span>
+                        <select
+                          value={selectedProduct?.barcode || ''}
+                          disabled={!canEdit || Boolean(busy)}
+                          onChange={(event) => selectInventorySku(index, event.target.value)}
+                        >
+                          <option value="">No aparece: crear prenda o variante nueva</option>
+                          {catalogue.filter((product) => product.barcode).map((product) => (
+                            <option key={product.id} value={product.barcode}>
+                              {inventoryProductLabel(product)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {selectedProduct ? (
+                        <div className="invoice-item-card__linked">
+                          <Check size={16} />
+                          Se sumará a {selectedProduct.Prenda} · {selectedProduct.Marca}
+                          {selectedProduct.talla ? ` · Talla ${selectedProduct.talla}` : ''}
+                          {selectedProduct.color ? ` · ${selectedProduct.color}` : ''}
+                        </div>
+                      ) : (
+                        <p className="invoice-item-card__hint">
+                          Si es nueva, indica su nombre y marca. Las marcas nuevas se agregan al aprobar.
+                        </p>
+                      )}
+                      <div className="invoice-item-card__fields">
+                        {!selectedProduct && (
+                          <>
+                            <label className="invoice-item-card__wide">
+                              Nombre de la prenda
+                              <input
+                                aria-label={`Nombre de producto ${index + 1}`}
+                                value={item.nombre}
+                                disabled={!canEdit || Boolean(busy)}
+                                onChange={(event) => changeItem(index, 'nombre', event.target.value)}
+                              />
+                            </label>
+                            <label>
+                              Marca
+                              <input
+                                aria-label={`Marca de producto ${index + 1}`}
+                                list="girasol-inventory-brands"
+                                value={item.marca}
+                                placeholder="Elige o escribe una marca"
+                                disabled={!canEdit || Boolean(busy)}
+                                onChange={(event) => changeItem(index, 'marca', event.target.value)}
+                              />
+                            </label>
+                          </>
+                        )}
+                        <label>
+                          Cantidad recibida
+                          <input
+                            aria-label={`Cantidad de producto ${index + 1}`}
+                            type="number"
+                            min="1"
+                            step="1"
+                            value={item.cantidad}
+                            disabled={!canEdit || Boolean(busy)}
+                            onChange={(event) => changeItem(index, 'cantidad', event.target.value)}
+                          />
+                        </label>
+                        <label>
+                          Costo unitario
+                          <input
+                            aria-label={`Costo de producto ${index + 1}`}
+                            type="number"
+                            min="0"
+                            step="1"
+                            value={item.precio_costo}
+                            disabled={!canEdit || Boolean(busy)}
+                            onChange={(event) => changeItem(index, 'precio_costo', event.target.value)}
+                          />
+                          <small>Usa el costo real de la factura; se necesita para Crédito Girasol.</small>
+                        </label>
+                        <label>
+                          Precio de venta
+                          <input
+                            aria-label={`Precio de venta de producto ${index + 1}`}
+                            type="number"
+                            min="0"
+                            step="1"
+                            value={item.precio_venta}
+                            disabled={!canEdit || Boolean(busy)}
+                            onChange={(event) => changeItem(index, 'precio_venta', event.target.value)}
+                          />
+                        </label>
+                      </div>
+                      <details className="invoice-item-card__details">
+                        <summary>Más datos</summary>
+                        <div className="invoice-item-card__fields">
+                          <label>
+                            Código del proveedor
+                            <input
+                              value={item.codigo_proveedor}
+                              disabled={!canEdit || Boolean(busy)}
+                              onChange={(event) => changeItem(index, 'codigo_proveedor', event.target.value)}
+                            />
+                          </label>
+                          {!selectedProduct && (
+                            <>
+                              <label>
+                                Código base interno (opcional)
+                                <input
+                                  list="girasol-inventory-base-codes"
+                                  value={item.codigo_base}
+                                  placeholder="Ej: CHA-002"
+                                  disabled={!canEdit || Boolean(busy)}
+                                  onChange={(event) => selectProductBase(index, event.target.value)}
+                                />
+                              </label>
+                              <label>
+                                Talla (opcional)
+                                <input
+                                  value={item.talla}
+                                  placeholder="S, M, L…"
+                                  disabled={!canEdit || Boolean(busy)}
+                                  onChange={(event) => changeItem(index, 'talla', event.target.value)}
+                                />
+                              </label>
+                              <label>
+                                Color (opcional)
+                                <input
+                                  value={item.color}
+                                  disabled={!canEdit || Boolean(busy)}
+                                  onChange={(event) => changeItem(index, 'color', event.target.value)}
+                                />
+                              </label>
+                            </>
                           )}
-                        </td>
-                      </tr>
-                    )) : (
-                      <tr><td colSpan="6" className="table-message">No se detectaron productos automáticamente. Usa “Agregar producto” o revisa la factura.</td></tr>
-                    )}
-                  </tbody>
-                </table>
+                        </div>
+                      </details>
+                    </article>
+                  );
+                }) : (
+                  <div className="invoice-item-list__empty">
+                    No se detectaron productos. Usa “Agregar producto” para ingresarlos manualmente.
+                  </div>
+                )}
               </div>
               {canEdit && (
                 <div className="invoice-margin">
@@ -479,6 +847,51 @@ export function InvoiceReceivingPanel() {
         <p className={`feedback invoice-feedback ${error ? 'is-error' : 'is-success'}`} role="status">
           {error || message}
         </p>
+      )}
+
+      {invoiceToDelete && (
+        <div className="modal-backdrop">
+          <section
+            className="confirm-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="invoice-delete-title"
+          >
+            <button
+              className="dialog-close"
+              type="button"
+              disabled={busy === 'delete'}
+              onClick={() => setInvoiceToDelete(null)}
+              aria-label="Cerrar"
+            >
+              <X />
+            </button>
+            <span className="confirm-dialog__icon danger"><Trash2 /></span>
+            <h2 id="invoice-delete-title">¿Eliminar esta factura?</h2>
+            <p>
+              <strong>{invoiceToDelete.nombre_archivo}</strong> y su archivo se
+              eliminarán. Solo se pueden borrar facturas pendientes.
+            </p>
+            <div className="modal-actions">
+              <button
+                className="secondary-button"
+                type="button"
+                disabled={busy === 'delete'}
+                onClick={() => setInvoiceToDelete(null)}
+              >
+                Cancelar
+              </button>
+              <button
+                className="danger-button"
+                type="button"
+                disabled={busy === 'delete'}
+                onClick={deleteInvoice}
+              >
+                {busy === 'delete' ? 'Eliminando…' : 'Eliminar factura'}
+              </button>
+            </div>
+          </section>
+        </div>
       )}
 
       {preview && (
